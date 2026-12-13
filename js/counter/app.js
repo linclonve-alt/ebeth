@@ -185,18 +185,45 @@ function needName(){if(st.name)return false;openName(true);return true}
 function add(n,src,heardText){
   if(needName())return;
   ensureDay();
-  n=n||1;const had=bonusProgress();st.count+=n;lastAdd=n;save();render(true);ring();
+  n=n||1;const had=bonusesToday();st.count+=n;lastAdd=n;save();render(true);ring();
   enqueue({kind:"task",args:{p_delta:n,p_source:src,p_heard:heardText||null}});
-  if(src==="voice")speakCount();
+  const got=bonusesToday()-had;
+  if(src==="voice")speakCount(got>0?". Bonus added!":"");
   $("label").textContent=(src==="voice"?"Heard it · ":"")+"+"+n;
-  if(had+n>=BellBonus.EVERY)$("label").textContent="Bonus earned: +$3.10";
+  if(got>0)celebrate(got);
 }
+/* ---- the 600-case bonus: say so loudly ---- */
+const bonusesToday=()=>BellBonus.byDay(taskMap())[st.day]||0;
+const bonusesEver=()=>Object.values(BellBonus.byDay(taskMap())).reduce((t,k)=>t+k,0);
+const bonusAmt=k=>fx?"₱"+num(k*3.1*fx.rate):"$"+num(k*3.1);
+function jingle(){
+  const a=ctx();if(!a)return;
+  [523,659,784,1047].forEach((f,i)=>{
+    const o=a.createOscillator(),v=a.createGain(),t=a.currentTime+.25+i*.13;
+    o.type="triangle";o.frequency.value=f;
+    v.gain.setValueAtTime(.0001,t);v.gain.exponentialRampToValueAtTime(.35,t+.02);v.gain.exponentialRampToValueAtTime(.0001,t+(i===3?.9:.25));
+    o.connect(v);v.connect(a.destination);o.start(t);o.stop(t+1);
+  });
+}
+/* a card at the top that stays until closed; the bell underneath still takes taps */
+function celebrate(k,day){
+  $("bwAmt").textContent="+"+bonusAmt(k);
+  $("bwWhat").textContent=(k>1?k+" × $3.10 bonuses":"$3.10 bonus")+" added to "+(day&&day!==todayStr()?new Date(day+"T00:00:00").toLocaleDateString([],{month:"short",day:"numeric"}):"today's earnings");
+  $("bwNext").textContent=day&&day!==todayStr()?"":(600-bonusProgress())+" cases to the next one.";
+  $("bonusWin").hidden=false;
+  $("label").textContent="Bonus added: +"+bonusAmt(k);
+  if(st.sound)jingle();
+  if(navigator.vibrate){try{navigator.vibrate([120,60,120,60,260])}catch(e){}}
+}
+const closeBonus=()=>{$("bonusWin").hidden=true};
+$("bwClose").addEventListener("click",closeBonus);
 $("bell").addEventListener("click",()=>add(1,"tap"));
 $("undo").addEventListener("click",()=>{
   if(!st.name||(st.count<=0&&lastAdd>=0))return;
   const prev=st.count,nc=Math.max(0,prev-(lastAdd||1));lastAdd=0;
   if(nc===prev)return;
-  ensureDay();st.count=nc;save();render(true);$("label").textContent="Undone";
+  ensureDay();const had=bonusesToday();st.count=nc;save();render(true);$("label").textContent="Undone";
+  if(bonusesToday()<had){closeBonus();$("label").textContent="Undone · bonus removed, back under 600"}
   enqueue({kind:"task",args:{p_delta:nc-prev,p_source:"undo",p_heard:null}});
 });
 let resetArm=0;
@@ -239,9 +266,11 @@ $("countForm").addEventListener("submit",e=>{
   countSheet.classList.remove("open");
   ensureDay();
   const prev=st.count;if(n===prev){$("label").textContent="Count is already "+n;return}
-  st.count=n;lastAdd=n-prev;save();render(true);
+  const had=bonusesToday();st.count=n;lastAdd=n-prev;save();render(true);
   $("label").textContent="Count set to "+n;
   enqueue({kind:"task",args:{p_delta:0,p_set_to:n,p_source:"manual",p_heard:null}});
+  const got=bonusesToday()-had;
+  if(got>0)celebrate(got);else if(got<0)closeBonus();
 });
 
 /* ================= name ================= */
@@ -325,7 +354,28 @@ setInterval(()=>{ensureDay();renderClock()},30000);
 let calY=0,calM=0,selDay="",monthData={},monthTok=0,dayTok=0;
 $("calPrev").addEventListener("click",()=>{calM--;if(calM<0){calM=11;calY--}loadMonth()});
 $("calNext").addEventListener("click",()=>{calM++;if(calM>11){calM=0;calY++}loadMonth()});
-$("cal").addEventListener("click",e=>{const b=e.target.closest(".day");if(b)loadDay(b.dataset.d)});
+$("cal").addEventListener("click",e=>{const b=e.target.closest(".day");if(b){openDaySheet();loadDay(b.dataset.d)}});
+/* day details slide up only when a day is tapped; the phone's Back gesture closes them first */
+const daySheet=$("daySheet");let dayHist=false;
+function openDaySheet(){
+  $("dayAdd").open=false;daySheet.classList.add("open");
+  try{if(!dayHist){history.pushState({vcDay:1},"");dayHist=true}}catch(e){}
+}
+function closeDaySheet(){
+  if(!daySheet.classList.contains("open"))return;
+  if(dayHist){try{history.back();return}catch(e){}}
+  daySheet.classList.remove("open");
+}
+$("closeDay").addEventListener("click",closeDaySheet);
+daySheet.addEventListener("click",e=>{if(e.target===daySheet)closeDaySheet()});
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDaySheet()});
+function dashTab(t){
+  ["Today","Cal","Ins"].forEach(x=>{$("tab"+x).hidden=x!==t});
+  document.querySelectorAll("#tabbar button").forEach(b=>{const on=b.dataset.t===t;b.classList.toggle("on",on);b.setAttribute("aria-current",on?"page":"false")});
+  scrollTo(0,0);renderChart();renderInsights();
+}
+$("tabbar").addEventListener("click",e=>{const b=e.target.closest("button[data-t]");if(b)dashTab(b.dataset.t)});
+$("foldGrowth").addEventListener("toggle",()=>renderChart());
 /* short money for a calendar cell: pesos when the rate is known, otherwise dollars */
 function cmoney(m){
   const v=fx?m/1000*fx.rate:m/1000,sym=fx?"₱":"$";
@@ -339,17 +389,23 @@ function renderCal(){
   const extras={};histDays().forEach(x=>{extras[x.day]=x});
   const fresh={};Object.keys(monthData).forEach(k=>{fresh[k]=monthData[k].tasks|0});
   const bon=BellBonus.byDay(taskMap(fresh));
-  let mt=0,mm=0;
-  let h="";["S","M","T","W","T","F","S"].forEach(d=>h+='<div class="dow">'+d+'</div>');
+  let mt=0,mm=0,mb=0;
+  let h="";["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].forEach(d=>h+='<div class="dow">'+d+'</div>');
   for(let i=0;i<lead;i++)h+="<div></div>";
   for(let d=1;d<=dim;d++){
-    const k=calY+"-"+pad(calM+1)+"-"+pad(d),m=monthData[k],tasks=m?m.tasks|0:0;
-    const pay=(tasks?earn(tasks,bon[k]):0)+extra(extras[k]);
-    mt+=tasks;mm+=pay;
-    h+='<button class="day'+(k===selDay?" sel":"")+(k===tk?" today":"")+(tasks||pay?" has":"")+'" data-d="'+k+'"><b>'+d+'</b><i>'+(m?(tasks||"·"):"")+'</i><u>'+(tasks||pay?cmoney(pay):"")+'</u></button>';
+    const k=calY+"-"+pad(calM+1)+"-"+pad(d),m=monthData[k],tasks=k===st.day?st.count:m?m.tasks|0:0,b=tasks?bon[k]||0:0;
+    const pay=(tasks?earn(tasks,b):0)+extra(extras[k]);
+    mt+=tasks;mm+=pay;mb+=b;
+    const say=new Date(calY,calM,d).toLocaleDateString([],{month:"long",day:"numeric"})+(tasks?", "+tasks+" cases":"")+(pay?", earned "+cmoney(pay):"")+(b?", "+b+" bonus added":"");
+    h+='<button class="day'+(k===selDay?" sel":"")+(k===tk?" today":"")+(tasks||pay?" has":"")+(b?" bon":"")+'" data-d="'+k+'" aria-label="'+esc(say)+'">'+
+      '<b>'+d+'</b>'+(b?'<em>★'+(b>1?b:"")+'</em>':"")+
+      (tasks?'<i>'+tasks+'</i><s>cases</s>':"")+
+      (pay?'<u>'+cmoney(pay)+'</u>':"")+'</button>';
   }
   $("cal").innerHTML=h;
-  $("monthSum").textContent=mt.toLocaleString()+(mt===1?" task":" tasks")+" · "+(mm?cmoney(mm):(fx?"₱0":"$0"));
+  $("mCases").textContent=mt.toLocaleString();
+  $("mPay").textContent=mm?cmoney(mm):(fx?"₱0":"$0");
+  $("mBonus").textContent=mb;
 }
 async function loadMonth(){
   const tok=++monthTok;monthData={};renderCal();
@@ -363,7 +419,7 @@ async function loadDay(day){
   $("dayAdd").hidden=day>todayStr();$("addCount").value="";$("addTime").value="";$("addMsg").textContent="";
   const tok=++dayTok;
   $("dayTitle").textContent=new Date(day+"T00:00:00").toLocaleDateString([],{weekday:"long",month:"long",day:"numeric"});
-  $("dayTotal").textContent="";$("dayMoney").textContent="";$("dayBody").innerHTML='<div class="mut">Loading…</div>';
+  ["dayTotal","dayMoney","dayCases","dayBon"].forEach(i=>$(i).textContent="–");$("dayTotal").textContent="";$("dayBonus").hidden=true;$("dayBody").innerHTML='<div class="mut">Loading…</div>';
   if(!sb){$("dayBody").innerHTML='<div class="mut">Logs appear here once the app is connected.</div>';return}
   if(outbox.items.length)await pump();
   const r=await callRpc("get_day",{p_worker:st.name,p_day:day});
@@ -375,8 +431,12 @@ async function loadDay(day){
   await loadBalance();if(tok!==dayTok)return;
   const hd=histDays().find(x=>x.day===day);
   const k=BellBonus.byDay(taskMap({[day]:d.total}))[day]||0;
-  $("dayMoney").textContent=usd(earn(d.total,k)+extra(hd));
-  $("dayTotal").textContent=d.total+(d.total===1?" task":" tasks")+(k?" · bonus "+usd(k*3100):"")+extraText(hd);
+  $("dayCases").textContent=d.total.toLocaleString();
+  $("dayMoney").textContent=peso(earn(d.total,k)+extra(hd));
+  $("dayBon").textContent=k;
+  $("dayTotal").textContent="Cases "+usd(d.total*16)+(k?" · bonus "+usd(k*3100):"")+extraText(hd);
+  $("dayBonus").hidden=!k;
+  if(k)$("dayBonus").textContent="★ "+(k>1?k+" bonuses":"Bonus")+" added this day: +"+usd(k*3100);
   const AL={time_in:"Time in",break_start:"Break started",break_end:"Back from break",time_out:"Time out"};
   const ACTS='<span class="acts"><button data-a="edit">Edit</button><button data-a="del">Delete</button></span>';
   let h="";
@@ -424,10 +484,12 @@ async function addToDay(fn,args){
   if(!sb){m.textContent="Not connected.";return}
   await pump();
   if(outbox.pendingRpc()){m.textContent="Still saving. Try again shortly.";return}
+  const had=bonusesEver(),day=selDay;
   const r=await callRpc(fn,Object.assign({p_worker:st.name,p_day:selDay},args));
   if(r.error){m.textContent=r.error.message;return}
   lastAdd=0;
   await refreshToday();await loadBalance();loadMonth();loadDay(selDay);
+  const got=bonusesEver()-had;if(fn==="record_task"&&got>0)celebrate(got,day);
 }
 $("addCountBtn").addEventListener("click",()=>{
   const v=$("addCount").value,n=Number(v);
@@ -521,13 +583,13 @@ $("speakToggle").addEventListener("change",e=>{st.speak=e.target.checked;save();
 
 /* ================= spoken feedback ================= */
 let speakingUntil=0;
-function speakCount(){
+function speakCount(extraWords){
   if(!st.speak||!("speechSynthesis" in window))return;
   try{
     speechSynthesis.cancel();
     if(rec){pausedForSpeech=true;try{rec.stop()}catch(e){}}
     const n=st.count;
-    const u=new SpeechSynthesisUtterance(n+(n===1?" task done":" tasks done"));
+    const u=new SpeechSynthesisUtterance(n+(n===1?" task done":" tasks done")+(extraWords||""));
     u.lang=navigator.language||"en-US";u.rate=1.05;
     speakingUntil=Date.now()+4000;
     u.onend=()=>{speakingUntil=Date.now()+400;resumeAfterSpeech()};
@@ -730,22 +792,34 @@ function renderDash(){
   const td=Object.assign({},histDays().find(d=>d.day===st.day),{day:st.day,tasks:n});
   const rows=(dayPay(td,k)?[td]:[]).concat(past).sort((a,b)=>b.day.localeCompare(a.day));
   const s=summarize(st.att,Date.now());
-  $("miniTxt").textContent=usd(dayPay(td,k))+" today · "+left+" to bonus";
+  $("miniTxt").textContent=peso(dayPay(td,k))+" today · "+left+" to next bonus";
+  $("bonusChip").hidden=!k;
+  if(k)$("bonusChip").textContent="★ "+k+(k>1?" bonuses":" bonus")+" added today · +"+bonusAmt(k);
   $("miniFill").style.width=$("progFill").style.width=(part/6)+"%";
   $("prog").setAttribute("aria-valuenow",part);
   $("progNum").textContent=part+" / 600";
-  $("progMsg").textContent=left+" more tasks for +$3.10. Bonuses today: "+k+".";
+  $("progMsg").textContent=left+" more cases for +$3.10. Bonuses added today: "+k+".";
   $("dashName").textContent=st.name||"Dashboard";
   $("fxNote").textContent=fxNote();
   const timed=rows.filter(d=>d.tasks&&workedOn(d.day)>0);
   $("ahtToday").textContent=fmtAht(s.worked,n);
   $("ahtAll").textContent=fmtAht(timed.reduce((t,d)=>t+workedOn(d.day),0),timed.reduce((t,d)=>t+d.tasks,0));
-  $("balToday").textContent=usd(dayPay(td,k));
-  $("balDetail").textContent="Tasks "+usd(n*16)+" + bonus "+usd(k*3100)+extraText(td);
-  $("balTotal").textContent=usd(rows.reduce((t,d)=>t+dayPay(d,bon[d.day]),0));
-  $("balDays").textContent=rows.length+(rows.length===1?" day":" days");
+  $("balToday").textContent=peso(dayPay(td,k));$("balTodayUsd").textContent=fx?dollars(dayPay(td,k)):"";
+  $("balDetail").textContent="Today: cases "+usd(n*16)+" + bonus "+usd(k*3100)+extraText(td);
+  const all=rows.reduce((t,d)=>t+dayPay(d,bon[d.day]),0);$("balTotal").textContent=peso(all);
+  $("balDays").textContent=(fx?dollars(all)+" · ":"")+rows.length+(rows.length===1?" day":" days");
   $("dTasks").textContent=n;$("dWork").textContent=fmtDur(s.worked);$("dBreak").textContent=fmtDur(s.brk);
-  renderChart();
+  renderChart();renderInsights();
+}
+function renderInsights(){
+  if($("dash").hidden||$("tabIns").hidden)return;
+  const m=taskMap(),bon=BellBonus.byDay(m),ev=sameName(perf.name,st.name)?perf.days:{},now=Date.now();
+  const days=[...new Set([...Object.keys(m),...Object.keys(ev)])].sort().map(day=>{
+    const att=day===st.day?st.att:ev[day]||[];
+    const s=summarize(att,day===st.day?now:att.length?Date.parse(att[att.length-1].at):0);
+    return {day,tasks:m[day]|0,worked:s.worked,brk:s.brk,firstIn:s.firstIn,lastOut:s.state==="out"?s.lastOut:null,bonus:bon[day]||0};
+  });
+  BellInsights.render($("insights"),{today:todayStr(),days});
 }
 async function loadBalance(){
   if(!sb||!st.name)return;
@@ -759,8 +833,8 @@ function showDash(on,day){
   $("dash").hidden=!on;document.querySelector(".app").hidden=on;
   if(on){
     const d=day?new Date(day+"T00:00:00"):new Date();
-    calY=d.getFullYear();calM=d.getMonth();selDay=day||todayStr();
-    renderDash();loadBalance();loadMonth();loadDay(selDay);
+    calY=d.getFullYear();calM=d.getMonth();selDay="";
+    renderDash();loadBalance();loadMonth();
   }
   scrollTo(0,0);
 }
@@ -768,17 +842,19 @@ function showDash(on,day){
 let dashHist=false;
 function openDash(day,toCal){
   if(needName())return;
-  showDash(true,day);
+  showDash(true,day);dashTab(toCal?"Cal":"Today");
   try{if(!dashHist){history.pushState({vcDash:1},"");dashHist=true}}catch(e){}
-  if(toCal)setTimeout(()=>$("calBox").scrollIntoView({block:"start"}),80);
 }
 function closeDash(){
   if(dashHist){dashHist=false;try{history.back();return}catch(e){}}
   showDash(false);
 }
-addEventListener("popstate",()=>{if(!$("dash").hidden){dashHist=false;showDash(false)}});
+addEventListener("popstate",()=>{
+  if(daySheet.classList.contains("open")){dayHist=false;daySheet.classList.remove("open");return}
+  if(!$("dash").hidden){dashHist=false;showDash(false)}});
 $("dashBtn").addEventListener("click",()=>openDash());
 $("mini").addEventListener("click",()=>openDash());
+$("bonusChip").addEventListener("click",()=>openDash(todayStr(),true));
 $("backBtn").addEventListener("click",closeDash);
 
 /* ---- earnings growth graph (running total; it only ever goes up) ---- */
@@ -792,7 +868,7 @@ function payMap(){
   return m;
 }
 function renderChart(){
-  const el=$("pnlChart");if($("dash").hidden)return;
+  const el=$("pnlChart");if($("dash").hidden||!el.clientWidth)return;
   const m=payMap(),end=new Date(todayStr()+"T00:00:00");
   const keys=Object.keys(m).filter(k=>m[k]>0).sort();
   let start=new Date(end);

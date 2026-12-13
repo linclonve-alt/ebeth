@@ -9,6 +9,7 @@
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/nav.css">
 <link rel="stylesheet" href="css/counter-admin.css">
+<link rel="stylesheet" href="css/insights.css">
 </head>
 <body data-nav="counter">
 <script src="js/shell.js"></script>
@@ -29,6 +30,7 @@
     <h1>Bell Counter · Admin</h1>
     <span class="live" id="live"><i></i><span id="liveTxt">Connecting…</span></span>
     <input type="date" id="dayIn" aria-label="Day">
+    <button class="btn sm" id="insBtn">Work patterns</button>
     <button class="btn sm" id="acctBtn">Accounting</button>
     <button class="btn sm" id="todayBtn">Today</button>
     <button class="btn sm" id="outBtn">Sign out</button>
@@ -37,7 +39,18 @@
     <div class="stats">
       <div class="stat"><b id="sWork">0</b><span>Working now</span></div>
       <div class="stat"><b id="sBreak">0</b><span>On break</span></div>
-      <div class="stat"><b id="sTasks">0</b><span>Tasks counted</span></div>
+      <div class="stat"><b id="sTasks">0</b><span>Cases counted</span></div>
+    </div>
+    <div id="insView" hidden>
+      <div class="pay">
+        <select id="insWorker" aria-label="Whose work patterns"></select>
+      </div>
+      <div class="scroll" id="teamBox"><table>
+        <thead><tr><th>Worker</th><th>Cases, last 30 days</th><th>★ Bonuses</th><th>Days worked</th><th>Cases per day</th><th>Time per case</th><th>Break share</th></tr></thead>
+        <tbody id="teamRows"></tbody>
+      </table></div>
+      <div id="insights"></div>
+      <div class="err" id="insMsg"></div>
     </div>
     <div id="acct" hidden>
       <div class="pay">
@@ -45,7 +58,7 @@
         <label>to <input type="date" id="acTo"></label>
       </div>
       <div class="scroll"><table>
-        <thead><tr><th>Worker</th><th>Tasks today</th><th>Earned today</th><th>Total tasks</th><th>Total balance</th><th>Invoice period</th><th>AHT today</th><th>AHT period</th><th></th></tr></thead>
+        <thead><tr><th>Worker</th><th>Cases today</th><th>Earned today</th><th>Total cases</th><th>Total balance</th><th>Invoice period</th><th>AHT today</th><th>AHT period</th><th></th></tr></thead>
         <tbody id="acRows"></tbody><tfoot id="acFoot"></tfoot>
       </table></div>
       <p class="fx"><span id="acNote"></span>. <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates by Exchange Rate API</a></p>
@@ -53,7 +66,7 @@
     <main>
       <div>
         <section>
-          <h2><span>Help requests</span><span><select id="helpCat" class="chipf" aria-label="Filter by topic"><option value="">All topics</option><option value="voice">Voice not counting</option><option value="count">Wrong count</option><option value="time">Time in / out</option><option value="pay">Pay / earnings</option><option value="case">Case problem - confusing</option><option value="other">Other</option></select> <button class="btn sm chipf" id="helpClear">Delete solved</button></span></h2>
+          <h2><span>Help requests <em class="count" id="helpN"></em></span><span><select id="helpCat" class="chipf" aria-label="Filter by topic"><option value="">All topics</option><option value="voice">Voice not counting</option><option value="count">Wrong count</option><option value="time">Time in / out</option><option value="pay">Pay / earnings</option><option value="case">Case problem - confusing</option><option value="other">Other</option></select> <button class="btn sm chipf" id="helpClear">Delete solved</button></span></h2>
           <div id="helpBox"></div>
         </section>
         <section>
@@ -106,6 +119,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="js/counter/bonus.js"></script>
+<script src="js/counter/insights.js"></script>
 <script src="js/counter/admin.js"></script>
 </body>
 </html>

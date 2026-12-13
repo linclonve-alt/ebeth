@@ -79,6 +79,7 @@ async function loadCarry(day){
 /* ---- load a day ---- */
 async function load(quiet){
   const day=sel;
+  $("todayBtn").classList.toggle("now",day===today());
   const [wk,dc,at,te,cr]=await Promise.all([
     sb.from("workers").select("name"),
     sb.from("daily_counts").select("worker,count").eq("day",day),
@@ -180,15 +181,20 @@ const acctSoon=()=>{clearTimeout(acctT);acctT=setTimeout(loadAcct,800)};
 const inPeriod=d=>(!$("acFrom").value||d.day>=$("acFrom").value)&&(!$("acTo").value||d.day<=$("acTo").value);
 const workedOn=d=>{const a=clockLog.get(d.worker+"|"+d.day);return a?summarize(a,d.day===today()?Date.now():a[a.length-1].t).worked:0};
 const aht=list=>{const t=list.filter(d=>d.tasks&&workedOn(d)>0);return fmtAht(t.reduce((n,d)=>n+workedOn(d),0),sumBy(t,"tasks"))};
+const openRows=new Set();
 function renderAcct(){
   const body=$("acRows");body.textContent="";$("acFoot").textContent="";
-  const line=(parent,cells)=>{const tr=el("tr");cells.forEach(c=>{const td=el("td");if(c instanceof Node)td.appendChild(c);else td.textContent=c;tr.appendChild(td)});parent.appendChild(tr)};
+  const line=(parent,cells)=>{const tr=el("tr");cells.forEach(c=>{const td=el("td");td.dataset.label=["Worker","Cases today","Earned today","Total cases","Total balance","Invoice period","AHT today","AHT period",""][tr.children.length];if(c instanceof Node)td.appendChild(c);else td.textContent=c;tr.appendChild(td)});parent.appendChild(tr)};
   const figures=list=>{const now=list.filter(d=>d.day===today());return [sumBy(now,"tasks"),money(sumBy(now,"total")),sumBy(list,"tasks"),money(sumBy(list,"total")),money(sumBy(list.filter(inPeriod),"total")),aht(now),aht(list.filter(inPeriod))]};
   [...new Set([...W.keys(),...days.map(d=>d.worker)])].sort().forEach(n=>{
     const b=el("button","btn sm","Invoice");b.addEventListener("click",()=>openInvoice(n));
     line(body,[n,...figures(days.filter(d=>d.worker===n)),b]);
   });
   line($("acFoot"),["Everyone",...figures(days),""]);
+  document.querySelectorAll("#acct tbody tr, #acct tfoot tr").forEach(tr=>{
+    const n=tr.cells[0].textContent;tr.classList.toggle("open",openRows.has(n));
+    tr.onclick=e=>{if(!phone.matches||e.target.closest("button"))return;openRows.has(n)?openRows.delete(n):openRows.add(n);tr.classList.toggle("open")};
+  });
   $("acNote").textContent=fxNote();
 }
 function openInvoice(name){
@@ -217,10 +223,93 @@ $("invCsv").addEventListener("click",()=>{
   const lines=[[...inv.head.map((h,i)=>i>1?h+" USD":h),"Total PHP"],...inv.rows.map(d=>[d.day,d.tasks,...["base","auto","bonus","training","total"].map(k=>(d[k]/1000).toFixed(3)),fx?(d.total/1000*fx.rate).toFixed(2):""])];
   const a=el("a");a.href=URL.createObjectURL(new Blob([lines.map(l=>l.join(",")).join("\n")],{type:"text/csv"}));a.download=inv.no+".csv";a.click();
 });
-$("acctBtn").addEventListener("click",()=>{
-  acct=!acct;$("acct").hidden=!acct;document.querySelector("main").hidden=acct;document.querySelector(".stats").hidden=acct;
-  $("acctBtn").textContent=acct?"Live view":"Accounting";loadAcct();
-});
+function setView(v){
+  acct=v==="acct";insOn=v==="ins";
+  $("acct").hidden=!acct;$("insView").hidden=!insOn;
+  document.querySelector("main").hidden=document.querySelector(".stats").hidden=v!=="live";
+  $("acctBtn").textContent=acct?"Live view":"Accounting";$("insBtn").textContent=insOn?"Live view":"Work patterns";
+  loadAcct();loadInsights();
+}
+$("acctBtn").addEventListener("click",()=>setView(acct?"live":"acct"));
+$("insBtn").addEventListener("click",()=>setView(insOn?"live":"ins"));
+
+/* ---- work patterns: the same charts the workers see, for one person or compared across the team ---- */
+let insOn=false,insData=null,insHours={},insTick=0;
+async function loadInsights(){
+  if(!insOn)return;
+  try{
+    const [counts,att]=await Promise.all([fetchAll("daily_counts","worker,day,count"),fetchAll("attendance_events","id,worker,day,kind,created_at")]);
+    insData={counts,att};Object.values(insHours).forEach(h=>h.stale=true);$("insMsg").textContent="";renderIns();
+  }catch(e){$("insMsg").textContent="Can't load work patterns: "+e.message}
+}
+/* {worker: [day records]} in the shape the charts take */
+function insDays(){
+  const tasks=new Map(),ev=new Map(),out=new Map();
+  insData.counts.forEach(r=>{if(!tasks.has(r.worker))tasks.set(r.worker,{});tasks.get(r.worker)[r.day]=r.count});
+  insData.att.forEach(r=>{if(!ev.has(r.worker))ev.set(r.worker,{});const w=ev.get(r.worker);(w[r.day]=w[r.day]||[]).push({kind:r.kind,t:Date.parse(r.created_at)})});
+  new Set([...W.keys(),...tasks.keys(),...ev.keys()]).forEach(n=>{
+    const t=tasks.get(n)||{},a=ev.get(n)||{},bon=BellBonus.byDay(t);
+    out.set(n,[...new Set([...Object.keys(t),...Object.keys(a)])].sort().map(day=>{
+      const list=(a[day]||[]).sort((x,y)=>x.t-y.t),s=summarize(list,day===today()?Date.now():list.length?list[list.length-1].t:0);
+      return {day,tasks:t[day]|0,worked:s.worked,brk:s.brk,firstIn:s.firstIn,lastOut:s.state==="out"?s.lastOut:null,bonus:bon[day]||0};
+    }));
+  });
+  return out;
+}
+const HOUR_PAGES=20;   /* at most 20,000 counting events */
+async function loadHours(name){
+  const old=insHours[name];
+  if(old&&!old.stale)return;
+  const cur=insHours[name]={hours:old?old.hours:null,note:old?old.note:"Loading cases by hour…"};
+  const d=new Date();d.setDate(d.getDate()-29);
+  const hours=new Array(24).fill(0);let cut=false;
+  for(let i=0;i<HOUR_PAGES;i++){
+    const r=await sb.from("task_events").select("delta,source,created_at").eq("worker",name).gte("day",ymd(d)).order("id",{ascending:false}).range(i*1000,i*1000+999);
+    if(r.error){cur.note="Can't load cases by hour: "+r.error.message;renderIns();return}
+    r.data.forEach(e=>{if(e.source!=="manual"&&e.source!=="reset")hours[new Date(e.created_at).getHours()]+=e.delta});
+    if(r.data.length<1000)break;
+    cut=i===HOUR_PAGES-1;
+  }
+  cur.hours=hours;cur.note="Last 30 days, in your local time. Typed-in counts are left out"+(cut?"; only the newest 20,000 entries are included":"");
+  renderIns();
+}
+function renderIns(){
+  if(!insOn||!insData)return;
+  const all=insDays(),names=[...all.keys()].sort(),sel_=$("insWorker");
+  if(sel_.options.length!==names.length+1||names.some((n,i)=>sel_.options[i+1].value!==n)){
+    const keep=sel_.value;sel_.textContent="";
+    const o=el("option",null,"Everyone (compare)");o.value="";sel_.appendChild(o);
+    names.forEach(n=>{const x=el("option",null,n);x.value=n;sel_.appendChild(x)});
+    sel_.value=names.includes(keep)?keep:"";
+  }
+  const who=sel_.value;
+  $("teamBox").hidden=!!who;$("insights").hidden=!who;
+  if(who){
+    loadHours(who);
+    const h=insHours[who]||{};
+    BellInsights.render($("insights"),{today:today(),days:all.get(who)||[],hours:h.hours,hoursNote:h.note});
+    return;
+  }
+  const d=new Date();d.setDate(d.getDate()-29);const from=ymd(d);
+  const rows=names.map(n=>{
+    const l=all.get(n).filter(x=>x.day>=from),w=l.filter(x=>x.tasks>0),timed=w.filter(x=>x.worked>0),ws=sumBy(l,"worked"),bs=sumBy(l,"brk");
+    return {n,cases:sumBy(l,"tasks"),bonus:sumBy(l,"bonus"),days:w.length,per:w.length?Math.round(sumBy(w,"tasks")/w.length):0,
+      aht:fmtAht(sumBy(timed,"worked"),sumBy(timed,"tasks")),brk:ws+bs?Math.round(bs/(ws+bs)*100)+"%":"–"};
+  }).sort((a,b)=>b.cases-a.cases);
+  const max=Math.max(1,...rows.map(r=>r.cases)),body=$("teamRows");body.textContent="";
+  rows.forEach(r=>{
+    const tr=el("tr");tr.tabIndex=0;tr.title="Show "+r.n+"'s charts";
+    tr.appendChild(el("td",null,r.n));
+    const c=el("td","barcell"),b=el("i");b.style.width=r.cases/max*100+"px";c.append(b,el("span",null,r.cases.toLocaleString()));tr.appendChild(c);
+    [r.bonus,r.days,r.per||"–",r.aht,r.brk].forEach(v=>tr.appendChild(el("td",null,String(v))));
+    ["Worker","Cases","★ Bonuses","Days worked","Cases per day","Time per case","Break share"].forEach((t,i)=>tr.cells[i].dataset.label=t);
+    const open=()=>{sel_.value=r.n;renderIns()};
+    tr.addEventListener("click",open);tr.addEventListener("keydown",e=>{if(e.key==="Enter")open()});
+    body.appendChild(tr);
+  });
+}
+$("insWorker").addEventListener("change",renderIns);
+setInterval(()=>{if(insOn&&document.visibilityState==="visible"&&++insTick%2===0)loadInsights()},60000);
 ["acFrom","acTo"].forEach(i=>$(i).addEventListener("change",()=>{renderAcct();if(invName&&!$("inv").hidden)openInvoice(invName)}));
 const fxDone=()=>{renderCards();if(acct)renderAcct()};
 loadFx(fxDone);setInterval(()=>loadFx(fxDone),3600e3);
@@ -330,6 +419,7 @@ async function loadHelp(){
   if(!r.data.length)box.appendChild(el("div","empty","No help requests."));
   applyHelpFilter();
   const n=r.data.filter(h=>!h.replied_at).length;
+  $("helpN").textContent=n?n+" waiting":"";
   document.title=(n?"("+n+" need help) ":"")+"Bell Counter · Admin";
 }
 function helpCard(h){
@@ -421,6 +511,16 @@ function renderStats(){
   W.forEach(w=>{const s=stateOf(w);if(s.state==="in")work++;if(s.state==="break")brk++;tasks+=w.count});
   $("sWork").textContent=work;$("sBreak").textContent=brk;$("sTasks").textContent=tasks;
 }
+const phone=matchMedia("(max-width:700px)"),opened=new Set();
+/* on a phone each section folds away behind its heading; only Team starts open */
+document.querySelectorAll("#main section, #main aside").forEach(sec=>{
+  const h=sec.querySelector("h2");sec.classList.add("sec");
+  if(sec.querySelector("#cards"))sec.classList.add("open");
+  const sync=()=>{if(phone.matches){h.tabIndex=0;h.setAttribute("role","button");h.setAttribute("aria-expanded",sec.classList.contains("open"))}else["tabindex","role","aria-expanded"].forEach(a=>h.removeAttribute(a))};
+  const toggle=e=>{if(!phone.matches||e.target.closest("select,button"))return;sec.classList.toggle("open");sync()};
+  h.addEventListener("click",toggle);h.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();toggle(e)}});
+  phone.addEventListener("change",sync);sync();
+});
 function renderCards(flashName){
   const box=$("cards");box.textContent="";
   const list=[...W.values()].map(w=>({w,s:stateOf(w)}));
@@ -429,12 +529,16 @@ function renderCards(flashName){
   if(!list.length){box.appendChild(el("div","empty","No workers yet. They show up as soon as someone enters their name in the app."));return}
   $("clearFilter").hidden=!filter;
   for(const {w,s} of list){
-    const c=el("div","wc"+(filter===w.name?" sel":"")+(rank({s})===3&&!w.count?" off":"")+(flashName===w.name?" flash":""));
+    const c=el("div","wc"+(opened.has(w.name)?" open":"")+(filter===w.name?" sel":"")+(rank({s})===3&&!w.count?" off":"")+(flashName===w.name?" flash":""));
     c.dataset.w=w.name;
     const hd=el("div","hd");hd.appendChild(el("div","nm",w.name));
     hd.appendChild(el("span","pillst "+s.state,s.state==="in"?"Working":s.state==="break"?"On break":s.lastOut?"Timed out":"Not in"));
     c.appendChild(hd);
-    const big=el("div","big",String(w.count));big.appendChild(el("small",null,w.count===1?"task":"tasks"));c.appendChild(big);
+    const big=el("div","big",String(w.count));big.appendChild(el("small",null,w.count===1?"case":"cases"));c.appendChild(big);
+    const got=BellBonus.reached(sel,w.before,w.count),part=((sel>=BellBonus.CARRY_FROM?w.before:0)+w.count)%BellBonus.EVERY;
+    if(got){c.classList.add("bon");c.appendChild(el("div","bonbadge","★ "+got+(got>1?" bonuses":" bonus")+" added · +"+money(got*3100)))}
+    const pr=el("div","bprog"),track=el("div","btrack"),fill=el("i");fill.style.width=part/6+"%";track.appendChild(fill);
+    pr.append(track,el("span",null,(600-part)+" cases to next bonus"));c.appendChild(pr);
     const m=el("div","meta");
     const row=(k,v,live)=>{const a=el("span",null,k+" ");const b=el("b",null,v);if(live)b.dataset.live=live;a.appendChild(b);m.appendChild(a)};
     row("In",s.firstIn?tm(s.firstIn):"–");
@@ -446,6 +550,7 @@ function renderCards(flashName){
     c.appendChild(m);
     const last=el("div","meta");const l=el("span",null,"Last task ");const lb=el("b",null,w.lastTask?ago(w.lastTask):"–");if(w.lastTask)lb.dataset.live="last";l.appendChild(lb);last.appendChild(l);
     c.appendChild(last);
+    c.appendChild(el("div","more",opened.has(w.name)?"Hide details":"Tap for details"));
     const acts=el("div","wacts"),pinBtn=el("button","btn sm pinrst","Reset PIN"),delBtn=el("button","btn sm danger wdel","Delete worker");pinBtn.dataset.w=delBtn.dataset.w=w.name;acts.append(pinBtn,delBtn);c.appendChild(acts);
     c._w=w;box.appendChild(c);
   }
@@ -501,6 +606,7 @@ $("cards").addEventListener("click",async e=>{
     return;
   }
   const c=e.target.closest(".wc");if(!c)return;
+  if(phone.matches){const n=c.dataset.w;opened.has(n)?opened.delete(n):opened.add(n);renderCards();return}
   filter=filter===c.dataset.w?null:c.dataset.w;renderCards();renderFeed();
 });
 $("clearFilter").addEventListener("click",()=>{filter=null;renderCards();renderFeed()});

@@ -127,7 +127,7 @@ aside{position:sticky;top:76px}
 }
 
 /* ---- inside Workdesk: shared colours and room for the top bar ---- */
-:root{--mut:var(--mute);--card:var(--surface);--okbg:var(--ok-soft);--brkbg:var(--warn-soft);--offbg:var(--field)}
+:root{--gold:#f2b705;--mut:var(--mute);--card:var(--surface);--okbg:var(--ok-soft);--brkbg:var(--warn-soft);--offbg:var(--field)}
 header{top:var(--nav-h)}
 aside{top:calc(var(--nav-h) + 76px)}
 .feed{max-height:calc(100dvh - var(--nav-h) - 130px)}
@@ -136,3 +136,62 @@ aside{top:calc(var(--nav-h) + 76px)}
 #inv{z-index:40}
 @media (max-width:980px){aside{position:static}.feed{max-height:480px}}
 @media print{.site-nav,.skip{display:none}}
+
+/* ---- 600-case bonus and work patterns ---- */
+.wc.bon{border:2px solid var(--gold)}
+.bonbadge{background:var(--gold);color:#241800;font-weight:700;font-size:13px;border-radius:10px;padding:7px 10px}
+.bprog{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mut)}
+.btrack{height:8px;border-radius:9px;background:var(--line);overflow:hidden}
+.btrack i{display:block;height:100%;background:var(--gold)}
+#insView{display:flex;flex-direction:column;gap:12px}
+#insView .pay{margin:0;max-width:320px}
+#teamRows tr{cursor:pointer}
+#teamRows tr:hover{background:var(--offbg)}
+#teamRows .barcell{text-align:left}
+#teamBox th:nth-child(2){text-align:left}
+#teamRows .barcell i{display:inline-block;height:10px;border-radius:0 4px 4px 0;background:var(--accent);margin-right:8px;min-width:1px}
+
+/* ---- phones: show the essentials, open the rest on tap ---- */
+h2 .count{font-style:normal;background:var(--bad);color:var(--bg);border-radius:99px;padding:1px 8px;text-transform:none;letter-spacing:0}
+h2 .count:empty{display:none}
+.wc .more{display:none}
+@media (max-width:700px){
+  header{gap:8px;padding:10px 12px}
+  header h1{flex:1 1 60%;font-size:16px}
+  header input[type=date]{flex:1 1 100%;order:1}
+  header #todayBtn.now{display:none}
+  header .btn{order:2;flex:1 1 auto;height:34px;padding:0 8px;font-size:12.5px}
+  header #outBtn,header #todayBtn{flex:0 1 auto}
+  .wrap{padding:12px 12px 32px}
+  .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
+  .stat{padding:10px}.stats .stat b{font-size:22px}
+  main{gap:8px}
+  section+section{margin-top:8px}
+  main>div{display:flex;flex-direction:column}
+  main>div>section:has(#cards){order:-1;margin-bottom:8px}
+  .sec>h2{min-height:50px;margin:0;padding:0 14px;background:var(--card);border:1px solid var(--line);border-radius:14px;cursor:pointer}
+  .sec>h2::after{content:"›";font-size:22px;color:var(--mut);margin-left:4px}
+  .sec>h2>span:first-child{margin-right:auto}
+  .sec.open>h2{margin-bottom:8px;flex-wrap:wrap}
+  .sec.open>h2::after{transform:rotate(90deg)}
+  .sec:not(.open)>:not(h2){display:none!important}
+  .sec:not(.open)>h2 .chipf,.sec:not(.open)>h2 select{display:none}
+  .cards{grid-template-columns:1fr;gap:8px}
+  .wc{padding:12px 14px;gap:8px}
+  .wc .big{font-size:32px}
+  .wc:not(.open) .meta,.wc:not(.open) .wacts{display:none}
+  .wc .more{display:block;font-size:12px;color:var(--accent);text-align:center}
+  #acct .scroll,#teamBox{background:none;border:0}
+  #acct table,#acct tbody,#acct tfoot,#teamBox table,#teamBox tbody{display:block}
+  #acct thead,#teamBox thead{display:none}
+  #acct tr,#teamBox tr{display:block;background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:8px;padding:6px 14px}
+  #acct td,#teamBox td{display:flex;justify-content:space-between;align-items:center;gap:12px;border:0;padding:4px 0;white-space:normal;text-align:right}
+  #acct td::before,#teamBox td::before{content:attr(data-label);color:var(--mut);font-weight:400;text-align:left}
+  #acct td:first-child,#teamBox td:first-child{font-weight:600;font-size:15px}
+  #acct td:first-child::before,#teamBox td:first-child::before{content:none}
+  #acct tr:not(.open) td:not(:first-child):not([data-label="Total balance"]){display:none}
+  #acct td:first-child::after{content:"›";color:var(--mut);font-size:20px}
+  #teamRows td:nth-child(n+4){display:none}
+  #teamRows .barcell{justify-content:flex-start}
+  #teamRows .barcell::before{min-width:44px}
+}
