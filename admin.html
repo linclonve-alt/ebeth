@@ -51,6 +51,8 @@ section+section{margin-top:26px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
 .wc{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;cursor:pointer;display:flex;flex-direction:column;gap:10px;transition:border-color .15s}
 .pinrst{align-self:flex-start}
+.wacts{display:flex;gap:8px;flex-wrap:wrap}
+.btn.danger{color:var(--bad);border-color:var(--bad)}
 .wc:hover{border-color:var(--mut)}
 .wc.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .wc.off{opacity:.62}
@@ -183,7 +185,7 @@ aside{position:sticky;top:76px}
     <main>
       <div>
         <section>
-          <h2><span>Help requests</span><span><select id="helpCat" class="chipf" aria-label="Filter by topic"><option value="">All topics</option><option value="voice">Voice not counting</option><option value="count">Wrong count</option><option value="time">Time in / out</option><option value="pay">Pay / earnings</option><option value="other">Other</option></select> <button class="btn sm chipf" id="helpClear">Delete solved</button></span></h2>
+          <h2><span>Help requests</span><span><select id="helpCat" class="chipf" aria-label="Filter by topic"><option value="">All topics</option><option value="voice">Voice not counting</option><option value="count">Wrong count</option><option value="time">Time in / out</option><option value="pay">Pay / earnings</option><option value="case">Case problem - confusing</option><option value="other">Other</option></select> <button class="btn sm chipf" id="helpClear">Delete solved</button></span></h2>
           <div id="helpBox"></div>
         </section>
         <section>
@@ -542,7 +544,7 @@ async function shrink(file){
   return out;
 }
 /* ---- photo help ---- */
-const HELP_CATS={voice:"Voice not counting",count:"Wrong count",time:"Time in / out",pay:"Pay / earnings",other:"Other"};
+const HELP_CATS={voice:"Voice not counting",count:"Wrong count",time:"Time in / out",pay:"Pay / earnings",case:"Case problem - confusing",other:"Other"};
 const cardsHelp=new Map();
 function applyHelpFilter(){const f=$("helpCat").value;cardsHelp.forEach(c=>{c.hidden=!!f&&c.dataset.cat!==f})}
 $("helpCat").addEventListener("change",applyHelpFilter);
@@ -688,7 +690,7 @@ function renderCards(flashName){
     c.appendChild(m);
     const last=el("div","meta");const l=el("span",null,"Last task ");const lb=el("b",null,w.lastTask?ago(w.lastTask):"–");if(w.lastTask)lb.dataset.live="last";l.appendChild(lb);last.appendChild(l);
     c.appendChild(last);
-    const pinBtn=el("button","btn sm pinrst","Reset PIN");pinBtn.dataset.w=w.name;c.appendChild(pinBtn);
+    const acts=el("div","wacts"),pinBtn=el("button","btn sm pinrst","Reset PIN"),delBtn=el("button","btn sm danger wdel","Delete worker");pinBtn.dataset.w=delBtn.dataset.w=w.name;acts.append(pinBtn,delBtn);c.appendChild(acts);
     c._w=w;box.appendChild(c);
   }
 }
@@ -703,6 +705,35 @@ function tickLive(){
 }
 setInterval(tickLive,1000);
 $("cards").addEventListener("click",async e=>{
+  const delBtn=e.target.closest(".wdel");
+  if(delBtn){
+    const w=delBtn.dataset.w;
+    const typed=prompt("DELETE "+w+" and ALL of their data?\n\nThis permanently removes their counts, time entries, pay adjustments, help requests and voice recordings. It cannot be undone.\n\nType their name exactly to confirm:");
+    if(typed===null)return;
+    if(typed.trim()!==w){alert("The name didn't match, so nothing was deleted.");return}
+    delBtn.disabled=true;delBtn.textContent="Deleting…";
+    try{
+      /* 1. remove their audio files from Storage */
+      const paths=[];
+      for(let from=0;;from+=1000){
+        const q=await sb.from("recordings").select("path").eq("worker",w).range(from,from+999);
+        if(q.error)throw q.error;
+        q.data.forEach(r=>paths.push(r.path));
+        if(q.data.length<1000)break;
+      }
+      for(let i=0;i<paths.length;i+=100){const rm=await sb.storage.from("recordings").remove(paths.slice(i,i+100));if(rm.error)throw rm.error}
+      /* 2. remove every database row */
+      const r=await sb.rpc("admin_delete_worker",{p_worker:w});
+      if(r.error)throw r.error;
+      if(filter===w)filter=null;
+      alert(w+" and all of their data were deleted ("+(r.data&&r.data.tasks||0)+" task entries, "+paths.length+" recordings).");
+      load();loadAcct();
+    }catch(err){
+      delBtn.disabled=false;delBtn.textContent="Delete worker";
+      alert("Couldn't delete: "+(err.message||err)+"\n\nIf it says the function doesn't exist, run the newest supabase.sql again.");
+    }
+    return;
+  }
   const pinBtn=e.target.closest(".pinrst");
   if(pinBtn){
     const w=pinBtn.dataset.w;
