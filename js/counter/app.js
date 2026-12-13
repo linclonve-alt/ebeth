@@ -79,7 +79,7 @@ function persistLocal(){
   try{localStorage.setItem(KEY,s)}catch(e){}
   idb.set(JSON.parse(s));
 }
-function save(){st.t=Date.now();persistLocal()}
+function save(){st.t=Date.now();persistLocal();keepDay()}
 function flush(){persistLocal();pump()}
 addEventListener("pagehide",flush);
 function adopt(r){
@@ -185,11 +185,11 @@ function needName(){if(st.name)return false;openName(true);return true}
 function add(n,src,heardText){
   if(needName())return;
   ensureDay();
-  n=n||1;st.count+=n;lastAdd=n;save();render(true);ring();
+  n=n||1;const had=bonusProgress();st.count+=n;lastAdd=n;save();render(true);ring();
   enqueue({kind:"task",args:{p_delta:n,p_source:src,p_heard:heardText||null}});
   if(src==="voice")speakCount();
   $("label").textContent=(src==="voice"?"Heard it · ":"")+"+"+n;
-  if(bonusesFor(st.count)>bonusesFor(st.count-n))$("label").textContent="Bonus earned: +$3.10";
+  if(had+n>=BellBonus.EVERY)$("label").textContent="Bonus earned: +$3.10";
 }
 $("bell").addEventListener("click",()=>add(1,"tap"));
 $("undo").addEventListener("click",()=>{
@@ -337,12 +337,14 @@ function renderCal(){
   const lead=new Date(calY,calM,1).getDay(),dim=new Date(calY,calM+1,0).getDate(),tk=todayStr();
   $("calTitle").textContent=new Date(calY,calM,1).toLocaleDateString([],{month:"long",year:"numeric"});
   const extras={};histDays().forEach(x=>{extras[x.day]=x});
+  const fresh={};Object.keys(monthData).forEach(k=>{fresh[k]=monthData[k].tasks|0});
+  const bon=BellBonus.byDay(taskMap(fresh));
   let mt=0,mm=0;
   let h="";["S","M","T","W","T","F","S"].forEach(d=>h+='<div class="dow">'+d+'</div>');
   for(let i=0;i<lead;i++)h+="<div></div>";
   for(let d=1;d<=dim;d++){
     const k=calY+"-"+pad(calM+1)+"-"+pad(d),m=monthData[k],tasks=m?m.tasks|0:0;
-    const pay=(tasks?earn(tasks):0)+extra(extras[k]);
+    const pay=(tasks?earn(tasks,bon[k]):0)+extra(extras[k]);
     mt+=tasks;mm+=pay;
     h+='<button class="day'+(k===selDay?" sel":"")+(k===tk?" today":"")+(tasks||pay?" has":"")+'" data-d="'+k+'"><b>'+d+'</b><i>'+(m?(tasks||"·"):"")+'</i><u>'+(tasks||pay?cmoney(pay):"")+'</u></button>';
   }
@@ -372,8 +374,9 @@ async function loadDay(day){
   const s=summarize(att,end);
   await loadBalance();if(tok!==dayTok)return;
   const hd=histDays().find(x=>x.day===day);
-  $("dayMoney").textContent=usd(earn(d.total)+extra(hd));
-  $("dayTotal").textContent=d.total+(d.total===1?" task":" tasks")+(bonusesFor(d.total)?" · bonus "+usd(bonusesFor(d.total)*3100):"")+extraText(hd);
+  const k=BellBonus.byDay(taskMap({[day]:d.total}))[day]||0;
+  $("dayMoney").textContent=usd(earn(d.total,k)+extra(hd));
+  $("dayTotal").textContent=d.total+(d.total===1?" task":" tasks")+(k?" · bonus "+usd(k*3100):"")+extraText(hd);
   const AL={time_in:"Time in",break_start:"Break started",break_end:"Back from break",time_out:"Time out"};
   const ACTS='<span class="acts"><button data-a="edit">Edit</button><button data-a="del">Delete</button></span>';
   let h="";
@@ -670,12 +673,27 @@ setTimeout(maybeArm,900);
 const BAL_KEY="bellCounter.days";
 let hist=null;try{hist=JSON.parse(localStorage.getItem(BAL_KEY)||"null")}catch(e){}
 /* money is worked out in thousandths of a dollar so nothing gets rounded off */
-const bonusesFor=n=>Math.floor(n/600);
-const earn=n=>n*16+bonusesFor(n)*3100;
+const earn=(n,k)=>n*16+(k||0)*3100;
 const extra=d=>d?Math.round((Number(d.bonus)||0)*1000)+Math.round((Number(d.training)||0)*1000):0;
-const dayPay=d=>earn(d.tasks)+extra(d);
+const dayPay=(d,k)=>earn(d.tasks|0,k)+extra(d);
 const extraText=d=>(Number(d&&d.bonus)?' · admin bonus '+usd(d.bonus*1000):'')+(Number(d&&d.training)?' · training '+usd(d.training*1000):'');
 const histDays=()=>hist&&sameName(hist.name,st.name)?hist.days:[];
+/* tasks for every known day, which the carried-over bonus needs; today comes from the live count */
+function taskMap(more){
+  const m={};
+  histDays().forEach(d=>{m[d.day]=d.tasks|0});
+  Object.assign(m,more);
+  if(st.day)m[st.day]=st.count;
+  return m;
+}
+const bonusProgress=()=>BellBonus.progress(taskMap(),st.day);
+/* keep the saved history up to date, so today's tasks still carry over tomorrow, even offline */
+function keepDay(){
+  if(!st.name||!st.day||!hist||!sameName(hist.name,st.name))return;
+  const d=hist.days.find(x=>x.day===st.day);
+  if(d)d.tasks=st.count;else if(st.count)hist.days.push({day:st.day,tasks:st.count});else return;
+  try{localStorage.setItem(BAL_KEY,JSON.stringify(hist))}catch(e){}
+}
 /* ---- live USD to PHP rate (open.er-api.com, updates daily) ---- */
 const FX_KEY="bellCounter.fx";
 let fx=null;try{fx=JSON.parse(localStorage.getItem(FX_KEY)||"null")}catch(e){}
@@ -707,12 +725,12 @@ function workedOn(day){
   return a?summarize(a,Date.parse(a[a.length-1].at)).worked:0;
 }
 function renderDash(){
-  const n=st.count,k=bonusesFor(n),part=n%600,left=600-part;
+  const n=st.count,bon=BellBonus.byDay(taskMap()),k=bon[st.day]||0,part=bonusProgress(),left=600-part;
   const past=histDays().filter(d=>d.day!==st.day);
   const td=Object.assign({},histDays().find(d=>d.day===st.day),{day:st.day,tasks:n});
-  const rows=(dayPay(td)?[td]:[]).concat(past).sort((a,b)=>b.day.localeCompare(a.day));
+  const rows=(dayPay(td,k)?[td]:[]).concat(past).sort((a,b)=>b.day.localeCompare(a.day));
   const s=summarize(st.att,Date.now());
-  $("miniTxt").textContent=usd(dayPay(td))+" today · "+left+" to bonus";
+  $("miniTxt").textContent=usd(dayPay(td,k))+" today · "+left+" to bonus";
   $("miniFill").style.width=$("progFill").style.width=(part/6)+"%";
   $("prog").setAttribute("aria-valuenow",part);
   $("progNum").textContent=part+" / 600";
@@ -722,9 +740,9 @@ function renderDash(){
   const timed=rows.filter(d=>d.tasks&&workedOn(d.day)>0);
   $("ahtToday").textContent=fmtAht(s.worked,n);
   $("ahtAll").textContent=fmtAht(timed.reduce((t,d)=>t+workedOn(d.day),0),timed.reduce((t,d)=>t+d.tasks,0));
-  $("balToday").textContent=usd(dayPay(td));
+  $("balToday").textContent=usd(dayPay(td,k));
   $("balDetail").textContent="Tasks "+usd(n*16)+" + bonus "+usd(k*3100)+extraText(td);
-  $("balTotal").textContent=usd(rows.reduce((t,d)=>t+dayPay(d),0));
+  $("balTotal").textContent=usd(rows.reduce((t,d)=>t+dayPay(d,bon[d.day]),0));
   $("balDays").textContent=rows.length+(rows.length===1?" day":" days");
   $("dTasks").textContent=n;$("dWork").textContent=fmtDur(s.worked);$("dBreak").textContent=fmtDur(s.brk);
   renderChart();
@@ -767,10 +785,10 @@ $("backBtn").addEventListener("click",closeDash);
 let chartRange=30,chartSel=-1,chartPts=[];
 const peso=m=>fx?"₱"+num(m/1000*fx.rate):"$"+num(m/1000);
 function payMap(){
-  const m={};
-  histDays().forEach(d=>{if(d.day!==st.day)m[d.day]=(m[d.day]||0)+dayPay(d)});
+  const m={},bon=BellBonus.byDay(taskMap());
+  histDays().forEach(d=>{if(d.day!==st.day)m[d.day]=(m[d.day]||0)+dayPay(d,bon[d.day])});
   const td=Object.assign({},histDays().find(d=>d.day===st.day),{day:st.day,tasks:st.count});
-  m[todayStr()]=dayPay(td);
+  m[todayStr()]=dayPay(td,bon[st.day]);
   return m;
 }
 function renderChart(){

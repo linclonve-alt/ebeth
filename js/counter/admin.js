@@ -40,7 +40,7 @@ const W=new Map();            /* name -> {name,count,att:[{kind,t}],lastTask} */
 let feed=[];
 const seen={task:new Set(),att:new Set()};
 const FEED_MAX=300;
-const worker=n=>{let w=W.get(n);if(!w){w={name:n,count:0,att:[],lastTask:0};W.set(n,w)}return w};
+const worker=n=>{let w=W.get(n);if(!w){w={name:n,count:0,before:0,att:[],lastTask:0};W.set(n,w)}return w};
 /* a worker's clock state on the selected day; on past days the clock stops at their last entry */
 const stateOf=w=>summarize(w.att,sel===today()?Date.now():w.att.length?w.att[w.att.length-1].t:0);
 /* does the worker pass the "show only this person" filter? */
@@ -66,21 +66,33 @@ async function enter(){
   await load();subscribe();
 }
 
+/* ---- tasks carried into a day from earlier days, for the 600 bonus ---- */
+async function loadCarry(day){
+  const all=[];
+  for(let i=0;;i+=1000){
+    const r=await sb.from("daily_counts").select("worker,count").gte("day",BellBonus.CARRY_FROM).lt("day",day).order("day").order("worker").range(i,i+999);
+    if(r.error)return r;
+    all.push(...r.data);if(r.data.length<1000)return {data:all};
+  }
+}
+
 /* ---- load a day ---- */
 async function load(quiet){
   const day=sel;
-  const [wk,dc,at,te]=await Promise.all([
+  const [wk,dc,at,te,cr]=await Promise.all([
     sb.from("workers").select("name"),
     sb.from("daily_counts").select("worker,count").eq("day",day),
     sb.from("attendance_events").select("id,worker,kind,created_at").eq("day",day).order("created_at",{ascending:true}).limit(1000),
-    sb.from("task_events").select("id,worker,delta,total,source,heard,created_at").eq("day",day).order("created_at",{ascending:false}).limit(FEED_MAX)
+    sb.from("task_events").select("id,worker,delta,total,source,heard,created_at").eq("day",day).order("created_at",{ascending:false}).limit(FEED_MAX),
+    loadCarry(day)
   ]);
   if(day!==sel)return;
-  const bad=[wk,dc,at,te].find(x=>x.error);
+  const bad=[wk,dc,at,te,cr].find(x=>x.error);
   if(bad){setLive(false,"Can't load: "+bad.error.message);return}
   W.clear();feed=[];seen.task.clear();seen.att.clear();
   wk.data.forEach(r=>worker(r.name));
   dc.data.forEach(r=>{worker(r.worker).count=r.count});
+  cr.data.forEach(r=>{worker(r.worker).before+=r.count});
   at.data.forEach(r=>{seen.att.add(r.id);const w=worker(r.worker);w.att.push({kind:r.kind,t:Date.parse(r.created_at)});feed.push(attItem(r))});
   te.data.forEach(r=>{seen.task.add(r.id);const w=worker(r.worker);w.lastTask=Math.max(w.lastTask,Date.parse(r.created_at));feed.push(taskItem(r))});
   feed.sort((a,b)=>b.t-a.t);feed=feed.slice(0,FEED_MAX);
@@ -156,7 +168,9 @@ async function loadAcct(){
     clockLog.forEach(a=>a.sort((x,y)=>x.t-y.t));
     const m=new Map();
     const get=(w,d)=>{const k=w+"|"+d;let x=m.get(k);if(!x){x={worker:w,day:d,tasks:0,base:0,auto:0,bonus:0,training:0,total:0};m.set(k,x)}return x};
-    counts.forEach(r=>{const x=get(r.worker,r.day);x.tasks=r.count;x.base=r.count*16;x.auto=Math.floor(r.count/600)*3100});
+    const tasks=new Map();
+    counts.forEach(r=>{if(!tasks.has(r.worker))tasks.set(r.worker,{});tasks.get(r.worker)[r.day]=r.count});
+    tasks.forEach((t,w)=>{const bon=BellBonus.byDay(t);for(const d in t){const x=get(w,d);x.tasks=t[d];x.base=t[d]*16;x.auto=bon[d]*3100}});
     extra.forEach(r=>{get(r.worker,r.day)[r.kind]+=Math.round(Number(r.amount)*1000)});
     days=[...m.values()].filter(x=>{x.total=x.base+x.auto+x.bonus+x.training;return x.total>0}).sort((a,b)=>a.day.localeCompare(b.day));
     renderAcct();
@@ -389,6 +403,7 @@ let reloadT=0;
 function reloadSoon(){clearTimeout(reloadT);reloadT=setTimeout(()=>{load();loadAcct()},500)}
 function setLive(on,txt){$("live").className="live"+(on?" on":"");$("liveTxt").textContent=on?"Live":(txt||"Connecting…")}
 function onTask(r){
+  if(r.day<sel&&r.day>=BellBonus.CARRY_FROM)reloadSoon();   /* an earlier day changed, so the carry did too */
   if(r.day!==sel||seen.task.has(r.id))return;seen.task.add(r.id);
   const w=worker(r.worker);w.count=r.total;w.lastTask=Date.parse(r.created_at);
   const it=taskItem(r);feed.unshift(it);feed=feed.slice(0,FEED_MAX);
@@ -427,7 +442,7 @@ function renderCards(flashName){
     row("Break",dur(s.brk),"brk");
     row("Worked",dur(s.worked),"wk");
     row("AHT",fmtAht(s.worked,w.count),"aht");
-    row("Earned",money(w.count*16+Math.floor(w.count/600)*3100+pay.filter(p=>p.worker===w.name&&p.day===sel).reduce((t,p)=>t+Math.round(Number(p.amount)*1000),0)));
+    row("Earned",money(w.count*16+BellBonus.reached(sel,w.before,w.count)*3100+pay.filter(p=>p.worker===w.name&&p.day===sel).reduce((t,p)=>t+Math.round(Number(p.amount)*1000),0)));
     c.appendChild(m);
     const last=el("div","meta");const l=el("span",null,"Last task ");const lb=el("b",null,w.lastTask?ago(w.lastTask):"–");if(w.lastTask)lb.dataset.live="last";l.appendChild(lb);last.appendChild(l);
     c.appendChild(last);
