@@ -1,0 +1,543 @@
+(()=>{
+const $=id=>document.getElementById(id);
+const CFG=window.VC_CONFIG||{};
+const pad=n=>String(n).padStart(2,"0");
+const ymd=d=>d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+const today=()=>ymd(new Date());
+const tm=(ms,sec)=>new Date(ms).toLocaleTimeString([],sec?{hour:"numeric",minute:"2-digit",second:"2-digit"}:{hour:"numeric",minute:"2-digit"});
+const dur=ms=>{const s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+"h "+pad(m)+"m":m+"m "+pad(s%60)+"s"};
+const ago=ms=>{const s=Math.max(0,Math.floor((Date.now()-ms)/1000));return s<5?"just now":s<60?s+"s ago":s<3600?Math.floor(s/60)+"m ago":Math.floor(s/3600)+"h ago"};
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+
+if(!CFG.url||!CFG.key||/YOUR-/.test(CFG.url+CFG.key)||!window.supabase){
+  $("loginMsg").textContent="Setup needed: put your Supabase URL and anon key in this HTML file (and check you're online).";
+  $("loginMsg").className="err";$("loginForm").querySelectorAll("input,button").forEach(x=>x.disabled=true);
+  return;
+}
+const sb=window.supabase.createClient(CFG.url,CFG.key,{auth:{persistSession:true,autoRefreshToken:true}});
+
+/* ---- same clock maths as the worker app ---- */
+function summarize(att,nowMs){
+  let state="out",ws=null,bs=null,worked=0,brk=0,lastIn=null,lastOut=null,firstIn=null;
+  for(const e of att){
+    const t=e.t;
+    if(e.kind==="time_in"){state="in";ws=t;lastIn=t;if(firstIn===null)firstIn=t}
+    else if(e.kind==="break_start"&&state==="in"){worked+=t-ws;ws=null;bs=t;state="break"}
+    else if(e.kind==="break_end"&&state==="break"){brk+=t-bs;bs=null;ws=t;state="in"}
+    else if(e.kind==="time_out"&&state!=="out"){if(state==="in")worked+=t-ws;else brk+=t-bs;ws=bs=null;state="out";lastOut=t}
+  }
+  if(state==="in")worked+=Math.max(0,nowMs-ws);
+  if(state==="break")brk+=Math.max(0,nowMs-bs);
+  return {state,worked,brk,lastIn,lastOut,firstIn,brkStart:bs};
+}
+
+/* AHT = average handling time: clocked-in time without breaks, divided by tasks */
+const fmtAht=(ms,tasks)=>{if(!tasks||ms<=0)return "–";const s=Math.round(ms/tasks/1000);return s<60?(s<1?"<1":s)+"s":Math.floor(s/60)+"m "+String(s%60).padStart(2,"0")+"s"};
+
+/* ---- state ---- */
+let sel=today(),follow=true,filter=null,chan=null,everLive=false,chanUp=false;
+const W=new Map();            /* name -> {name,count,att:[{kind,t}],lastTask} */
+let feed=[];
+const seen={task:new Set(),att:new Set()};
+const FEED_MAX=300;
+const worker=n=>{let w=W.get(n);if(!w){w={name:n,count:0,att:[],lastTask:0};W.set(n,w)}return w};
+/* a worker's clock state on the selected day; on past days the clock stops at their last entry */
+const stateOf=w=>summarize(w.att,sel===today()?Date.now():w.att.length?w.att[w.att.length-1].t:0);
+/* does the worker pass the "show only this person" filter? */
+const vis=n=>!filter||n===filter;
+
+/* ---- sign in ---- */
+function showLogin(msg){$("app").hidden=true;$("login").hidden=false;if(msg){$("loginErr").textContent=msg;$("loginErr").hidden=false}}
+$("loginForm").addEventListener("submit",async e=>{
+  e.preventDefault();$("loginErr").hidden=true;
+  const {error}=await sb.auth.signInWithPassword({email:$("email").value.trim(),password:$("pass").value});
+  if(error){$("loginErr").textContent=error.message;$("loginErr").hidden=false;return}
+  enter();
+});
+$("outBtn").addEventListener("click",async()=>{
+  if(chan){sb.removeChannel(chan);chan=null}
+  await sb.auth.signOut();showLogin();
+});
+async function enter(){
+  const r=await sb.rpc("is_admin");
+  if(r.error||r.data!==true){await sb.auth.signOut();showLogin("This account isn't set up as an admin yet. Add its email to the admins table (see supabase.sql).");return}
+  $("login").hidden=true;$("app").hidden=false;
+  $("dayIn").value=sel;$("payDay").value=sel;
+  await load();subscribe();
+}
+
+/* ---- load a day ---- */
+async function load(quiet){
+  const day=sel;
+  const [wk,dc,at,te]=await Promise.all([
+    sb.from("workers").select("name"),
+    sb.from("daily_counts").select("worker,count").eq("day",day),
+    sb.from("attendance_events").select("id,worker,kind,created_at").eq("day",day).order("created_at",{ascending:true}).limit(1000),
+    sb.from("task_events").select("id,worker,delta,total,source,heard,created_at").eq("day",day).order("created_at",{ascending:false}).limit(FEED_MAX)
+  ]);
+  if(day!==sel)return;
+  const bad=[wk,dc,at,te].find(x=>x.error);
+  if(bad){setLive(false,"Can't load: "+bad.error.message);return}
+  W.clear();feed=[];seen.task.clear();seen.att.clear();
+  wk.data.forEach(r=>worker(r.name));
+  dc.data.forEach(r=>{worker(r.worker).count=r.count});
+  at.data.forEach(r=>{seen.att.add(r.id);const w=worker(r.worker);w.att.push({kind:r.kind,t:Date.parse(r.created_at)});feed.push(attItem(r))});
+  te.data.forEach(r=>{seen.task.add(r.id);const w=worker(r.worker);w.lastTask=Math.max(w.lastTask,Date.parse(r.created_at));feed.push(taskItem(r))});
+  feed.sort((a,b)=>b.t-a.t);feed=feed.slice(0,FEED_MAX);
+  renderAll();setLive(chanUp);
+  if(quiet){loadHelp();acctSoon();return}
+  loadPay();loadStorage();loadHelp();
+}
+
+/* ---- bonus and training pay ---- */
+let pay=[];
+async function loadPay(){
+  const r=await sb.from("pay_adjustments").select("id,worker,day,kind,amount,note").order("day",{ascending:false}).order("id",{ascending:false}).limit(500);
+  if(r.error){$("payMsg").textContent="Can't load pay: "+r.error.message;return}
+  pay=r.data;
+  const who=$("payWorker"),keep=who.value;who.textContent="";
+  [...W.keys()].sort().forEach(n=>who.appendChild(el("option",null,n)));
+  if(W.has(keep))who.value=keep;
+  const box=$("payList");box.textContent="";
+  if(!pay.length)box.appendChild(el("div","empty","No bonus or training pay yet."));
+  pay.slice(0,50).forEach(p=>{
+    const row=el("div","clip"),mid=el("div");
+    mid.appendChild(el("div","who",p.worker+" · $"+Number(p.amount).toFixed(2)));
+    mid.appendChild(el("div","txt",(p.kind==="bonus"?"Bonus":"Training pay")+(p.note?" · "+p.note:"")));
+    const del=el("button","btn sm","Delete");
+    del.addEventListener("click",async()=>{
+      if(del.textContent==="Delete"){del.textContent="Confirm";setTimeout(()=>del.textContent="Delete",3000);return}
+      const x=await sb.from("pay_adjustments").delete().eq("id",p.id);
+      $("payMsg").textContent=x.error?x.error.message:"";loadPay();
+    });
+    row.appendChild(el("div","tm",p.day));row.appendChild(mid);row.appendChild(del);box.appendChild(row);
+  });
+  renderCards();acctSoon();
+}
+$("payForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const r=await sb.from("pay_adjustments").insert({worker:$("payWorker").value,day:$("payDay").value,kind:$("payKind").value,amount:Number($("payAmt").value),note:$("payNote").value.trim()||null});
+  $("payMsg").textContent=r.error?r.error.message:"";
+  if(!r.error){$("payAmt").value="";$("payNote").value="";loadPay()}
+});
+
+/* ---- live USD to PHP rate (open.er-api.com, updates daily) ---- */
+const FX_KEY="bellCounter.fx";
+let fx=null;try{fx=JSON.parse(localStorage.getItem(FX_KEY)||"null")}catch(e){}
+const num=(v,d)=>v.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:d||2});
+const dollars=m=>"$"+num(m/1000,3);
+const money=m=>fx?"₱"+num(m/1000*fx.rate)+" ("+dollars(m)+")":dollars(m);
+const fxNote=()=>fx?"$1 = ₱"+num(fx.rate,4)+", rate of "+new Date(fx.date).toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"}):"PHP rate not available right now, showing USD";
+async function loadFx(done){
+  if(!fx||Date.now()-fx.at>6*3600e3){
+    try{const j=await(await fetch("https://open.er-api.com/v6/latest/USD")).json();
+      if(j.result==="success"&&j.rates.PHP>0){fx={rate:j.rates.PHP,date:j.time_last_update_unix*1000,at:Date.now()};localStorage.setItem(FX_KEY,JSON.stringify(fx))}}catch(e){}
+  }
+  done();
+}
+
+/* ---- accounting and invoices ---- */
+let days=[],clockLog=new Map(),acct=false,acctT=0,inv=null,invName=null;
+const sumBy=(list,k)=>list.reduce((t,d)=>t+d[k],0);
+async function fetchAll(table,cols){   /* Supabase returns at most 1000 rows per request */
+  const all=[];
+  for(let i=0;;i+=1000){
+    const r=await sb.from(table).select(cols).order("day").order("worker").order(table==="daily_counts"?"day":"id").range(i,i+999);
+    if(r.error)throw r.error;
+    all.push(...r.data);if(r.data.length<1000)return all;
+  }
+}
+async function loadAcct(){
+  if(!acct)return;
+  try{
+    const [counts,extra,att]=await Promise.all([fetchAll("daily_counts","worker,day,count"),fetchAll("pay_adjustments","id,worker,day,kind,amount"),fetchAll("attendance_events","id,worker,day,kind,created_at")]);
+    clockLog=new Map();
+    att.forEach(r=>{const k=r.worker+"|"+r.day;if(!clockLog.has(k))clockLog.set(k,[]);clockLog.get(k).push({kind:r.kind,t:Date.parse(r.created_at)})});
+    clockLog.forEach(a=>a.sort((x,y)=>x.t-y.t));
+    const m=new Map();
+    const get=(w,d)=>{const k=w+"|"+d;let x=m.get(k);if(!x){x={worker:w,day:d,tasks:0,base:0,auto:0,bonus:0,training:0,total:0};m.set(k,x)}return x};
+    counts.forEach(r=>{const x=get(r.worker,r.day);x.tasks=r.count;x.base=r.count*16;x.auto=Math.floor(r.count/600)*3100});
+    extra.forEach(r=>{get(r.worker,r.day)[r.kind]+=Math.round(Number(r.amount)*1000)});
+    days=[...m.values()].filter(x=>{x.total=x.base+x.auto+x.bonus+x.training;return x.total>0}).sort((a,b)=>a.day.localeCompare(b.day));
+    renderAcct();
+  }catch(e){$("acNote").textContent="Can't load accounting: "+e.message}
+}
+const acctSoon=()=>{clearTimeout(acctT);acctT=setTimeout(loadAcct,800)};
+const inPeriod=d=>(!$("acFrom").value||d.day>=$("acFrom").value)&&(!$("acTo").value||d.day<=$("acTo").value);
+const workedOn=d=>{const a=clockLog.get(d.worker+"|"+d.day);return a?summarize(a,d.day===today()?Date.now():a[a.length-1].t).worked:0};
+const aht=list=>{const t=list.filter(d=>d.tasks&&workedOn(d)>0);return fmtAht(t.reduce((n,d)=>n+workedOn(d),0),sumBy(t,"tasks"))};
+function renderAcct(){
+  const body=$("acRows");body.textContent="";$("acFoot").textContent="";
+  const line=(parent,cells)=>{const tr=el("tr");cells.forEach(c=>{const td=el("td");if(c instanceof Node)td.appendChild(c);else td.textContent=c;tr.appendChild(td)});parent.appendChild(tr)};
+  const figures=list=>{const now=list.filter(d=>d.day===today());return [sumBy(now,"tasks"),money(sumBy(now,"total")),sumBy(list,"tasks"),money(sumBy(list,"total")),money(sumBy(list.filter(inPeriod),"total")),aht(now),aht(list.filter(inPeriod))]};
+  [...new Set([...W.keys(),...days.map(d=>d.worker)])].sort().forEach(n=>{
+    const b=el("button","btn sm","Invoice");b.addEventListener("click",()=>openInvoice(n));
+    line(body,[n,...figures(days.filter(d=>d.worker===n)),b]);
+  });
+  line($("acFoot"),["Everyone",...figures(days),""]);
+  $("acNote").textContent=fxNote();
+}
+function openInvoice(name){
+  invName=name;
+  const rows=days.filter(d=>d.worker===name&&inPeriod(d));
+  const box=$("invBody");box.textContent="";
+  if(!rows.length){$("acNote").textContent="No earnings for "+name+" in that period.";return}
+  const from=rows[0].day,to=rows[rows.length-1].day;
+  const no="INV-"+today().replace(/-/g,"")+"-"+name.replace(/[^\p{L}\p{N}]+/gu,"").slice(0,8).toUpperCase();
+  box.appendChild(el("h2",null,"Invoice "+no));
+  [["Worker: "+name],["Period: "+from+" to "+to],["Issued: "+today()],[fxNote()]].forEach(t=>box.appendChild(el("div",null,t[0])));
+  const head=["Date","Tasks","Task pay","600 bonus","Admin bonus","Training","Total"];
+  const table=el("table"),add=(cells,tag)=>{const tr=el("tr");cells.forEach(c=>tr.appendChild(el(tag||"td",null,String(c))));table.appendChild(tr)};
+  add(head,"th");
+  const cells=(label,l)=>[label,sumBy(l,"tasks"),...["base","auto","bonus","training","total"].map(k=>dollars(sumBy(l,k)))];
+  rows.forEach(d=>add(cells(d.day,[d])));
+  add(cells("Total",rows));
+  box.appendChild(table);
+  box.appendChild(el("p","due","Amount due: "+money(sumBy(rows,"total"))));
+  inv={no,head,rows};
+  $("inv").hidden=false;document.body.classList.add("invoicing");
+}
+$("invClose").addEventListener("click",()=>{$("inv").hidden=true;document.body.classList.remove("invoicing");invName=null});
+$("invPrint").addEventListener("click",()=>print());
+$("invCsv").addEventListener("click",()=>{
+  const lines=[[...inv.head.map((h,i)=>i>1?h+" USD":h),"Total PHP"],...inv.rows.map(d=>[d.day,d.tasks,...["base","auto","bonus","training","total"].map(k=>(d[k]/1000).toFixed(3)),fx?(d.total/1000*fx.rate).toFixed(2):""])];
+  const a=el("a");a.href=URL.createObjectURL(new Blob([lines.map(l=>l.join(",")).join("\n")],{type:"text/csv"}));a.download=inv.no+".csv";a.click();
+});
+$("acctBtn").addEventListener("click",()=>{
+  acct=!acct;$("acct").hidden=!acct;document.querySelector("main").hidden=acct;document.querySelector(".stats").hidden=acct;
+  $("acctBtn").textContent=acct?"Live view":"Accounting";loadAcct();
+});
+["acFrom","acTo"].forEach(i=>$(i).addEventListener("change",()=>{renderAcct();if(invName&&!$("inv").hidden)openInvoice(invName)}));
+const fxDone=()=>{renderCards();if(acct)renderAcct()};
+loadFx(fxDone);setInterval(()=>loadFx(fxDone),3600e3);
+
+/* ---- storage, save all, delete all ---- */
+const LIMIT={file:1024**3,db:500*1024**2};   /* Supabase Free plan; change these if you upgrade */
+let clipPaths=[],saved=new Set(),busy=false;
+const mb=b=>(b/1048576).toFixed(1)+" MB";
+function meter(id,label,used,max){
+  const pc=used/max*100;$(id).value=used/max;
+  $(id+"Txt").textContent=label+": "+mb(used)+" of "+mb(max)+" ("+pc.toFixed(1)+"%)"+(pc>=80?". Getting full!":"");
+  $(id+"Txt").className=pc>=80?"err":"";
+}
+async function loadStorage(){
+  const r=await sb.rpc("admin_storage");
+  if(r.error){$("stFileTxt").textContent="Can't check storage: "+r.error.message;return}
+  meter("stFile","Files",r.data.file_bytes,LIMIT.file);meter("stDb","Database",r.data.db_bytes,LIMIT.db);
+  clipPaths=r.data.clips;
+  $("saveAll").textContent="Save old recordings ("+clipPaths.length+")";
+}
+const say=t=>$("stMsg").textContent=t;
+const lock=on=>{busy=on;$("saveAll").disabled=$("delAll").disabled=on};
+async function clipNames(){
+  const names=new Map();
+  for(let i=0;;i+=1000){
+    const r=await sb.from("recordings").select("id,worker,path,created_at").order("id").range(i,i+999);
+    if(r.error)throw r.error;
+    r.data.forEach(c=>{const d=new Date(c.created_at);names.set(c.path,c.worker.replace(/[^\p{L}\p{N} _-]/gu,"")+"_"+ymd(d)+"_"+pad(d.getHours())+pad(d.getMinutes())+pad(d.getSeconds())+"_"+c.id+"."+(c.path.split(".").pop()||"wav"))});
+    if(r.data.length<1000)return names;
+  }
+}
+$("saveAll").addEventListener("click",async()=>{
+  if(busy)return;lock(true);
+  try{
+    if(!window.JSZip)throw new Error("the zip tool didn't load. Refresh the page");
+    await loadStorage();const names=await clipNames();
+    let zip=new JSZip(),batch=[],size=0,part=1,done=0,failed=0;
+    const flush=async()=>{
+      if(!batch.length)return;
+      const a=el("a");a.href=URL.createObjectURL(await zip.generateAsync({type:"blob"}));
+      a.download="recordings_"+today()+"_part"+(part++)+".zip";a.click();
+      batch.forEach(x=>saved.add(x));zip=new JSZip();batch=[];size=0;
+    };
+    for(const path of clipPaths){
+      const r=await sb.storage.from("recordings").download(path);
+      if(r.error)failed++;else{zip.file(names.get(path)||path.replace("/","_"),r.data);batch.push(path);size+=r.data.size}
+      say("Downloading "+(++done)+" of "+clipPaths.length+"…");
+      if(size>150*1048576)await flush();
+    }
+    await flush();
+    say(!clipPaths.length?"No recordings to save.":"Saved "+(done-failed)+" recordings to your Downloads folder."+(failed?" "+failed+" failed, try again.":""));
+  }catch(e){say("Couldn't save: "+e.message)}
+  lock(false);
+});
+$("delAll").addEventListener("click",async()=>{
+  if(busy)return;
+  await loadStorage();
+  if(!clipPaths.length){say("No recordings to delete.");return}
+  const unsaved=clipPaths.filter(x=>!saved.has(x)).length;
+  const box=$("stMsg");box.textContent="Delete "+clipPaths.length+" recordings for good?"+(unsaved?" "+unsaved+" are not saved yet. ":" ");
+  const yes=el("button","btn sm","Yes, delete");box.appendChild(yes);
+  const paths=clipPaths.slice();
+  yes.addEventListener("click",async()=>{
+    lock(true);let n=0;
+    try{
+      for(let i=0;i<paths.length;i+=100){
+        const part=paths.slice(i,i+100);
+        const r=await sb.storage.from("recordings").remove(part);if(r.error)throw r.error;
+        const gone=r.data.map(x=>x.name);if(!gone.length)throw new Error("nothing was removed. Run the latest supabase.sql");
+        const d=await sb.from("recordings").delete().in("path",gone);if(d.error)throw d.error;
+        n+=gone.length;say("Deleted "+n+" of "+paths.length+"…");
+      }
+      say("Deleted "+n+" recordings.");
+    }catch(e){say("Stopped after "+n+": "+e.message)}
+    lock(false);load();
+  });
+});
+$("stRefresh").addEventListener("click",loadStorage);
+
+/* shrink a photo so it sends fast and stays small in the database */
+async function shrink(file){
+  const url=URL.createObjectURL(file),im=new Image();im.src=url;await im.decode();URL.revokeObjectURL(url);
+  const k=Math.min(1,1280/Math.max(im.width,im.height)),c=document.createElement("canvas");
+  c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext("2d").drawImage(im,0,0,c.width,c.height);
+  let q=.75,out=c.toDataURL("image/jpeg",q);
+  while(out.length>650000&&q>.25){q-=.15;out=c.toDataURL("image/jpeg",q)}
+  return out;
+}
+/* ---- photo help ---- */
+const HELP_CATS={voice:"Voice not counting",count:"Wrong count",time:"Time in / out",pay:"Pay / earnings",case:"Case problem - confusing",other:"Other"};
+const cardsHelp=new Map();
+function applyHelpFilter(){const f=$("helpCat").value;cardsHelp.forEach(c=>{c.hidden=!!f&&c.dataset.cat!==f})}
+$("helpCat").addEventListener("change",applyHelpFilter);
+async function loadHelp(){
+  const r=await sb.from("help_requests").select("id,worker,note,category,reply,created_at,replied_at,edited_at").order("id",{ascending:false}).limit(30);
+  const box=$("helpBox");
+  if(r.error){box.textContent="Can't load help requests: "+r.error.message;return}
+  if(!cardsHelp.size)box.textContent="";
+  const ids=new Set(r.data.map(h=>h.id));
+  cardsHelp.forEach((c,id)=>{if(!ids.has(id)){c.remove();cardsHelp.delete(id)}});
+  /* existing cards are left alone so a half-typed answer is never lost */
+  r.data.slice().reverse().forEach(h=>{
+    const old=cardsHelp.get(h.id);
+    if(old&&old.dataset.at===h.replied_at+"|"+h.edited_at)return;
+    const c=helpCard(h);if(old)old.replaceWith(c);else box.prepend(c);cardsHelp.set(h.id,c);
+  });
+  if(!r.data.length)box.appendChild(el("div","empty","No help requests."));
+  applyHelpFilter();
+  const n=r.data.filter(h=>!h.replied_at).length;
+  document.title=(n?"("+n+" need help) ":"")+"Bell Counter · Admin";
+}
+function helpCard(h){
+  const c=el("div","hq"+(h.replied_at?"":" wait"));c.dataset.at=h.replied_at+"|"+h.edited_at;c.dataset.cat=h.category||"other";
+  c.appendChild(el("span","tag",HELP_CATS[h.category]||HELP_CATS.other));
+  c.appendChild(el("strong",null,h.worker+" · "+new Date(h.created_at).toLocaleString()+(h.edited_at?" · edited by worker":"")));
+  if(h.note)c.appendChild(el("div",null,h.note));
+  if(h.replied_at)c.appendChild(el("div",null,"Your answer: "+(h.reply||"(picture)")));
+  const open=el("button","btn sm",h.replied_at?"View or change answer":"Open and answer");c.appendChild(open);
+  open.addEventListener("click",async()=>{
+    const r=await sb.from("help_requests").select("photo,reply_photo").eq("id",h.id).single();
+    if(r.error)return;open.remove();
+    const cv=el("canvas"),base=new Image(),hasPhoto=!!r.data.photo;
+    if(hasPhoto){base.src=r.data.photo;await base.decode();cv.width=base.width;cv.height=base.height}
+    const g=cv.getContext("2d");if(hasPhoto)g.drawImage(base,0,0);
+    let down=false,drew=false,attached=null;
+    const at=e=>{const b=cv.getBoundingClientRect();return [(e.clientX-b.left)*cv.width/b.width,(e.clientY-b.top)*cv.height/b.height]};
+    cv.onpointerdown=e=>{down=true;cv.setPointerCapture(e.pointerId);g.beginPath();g.moveTo(...at(e))};
+    cv.onpointermove=e=>{if(!down)return;g.strokeStyle="#e11";g.lineWidth=cv.width/160;g.lineCap=g.lineJoin="round";g.lineTo(...at(e));g.stroke();drew=true};
+    cv.onpointerup=cv.onpointercancel=()=>down=false;
+    const clear=el("button","btn sm","Clear drawing");clear.onclick=()=>{g.drawImage(base,0,0);drew=false};
+    const text=el("textarea");text.placeholder="Type the solution";text.value=h.reply||"";text.maxLength=2000;
+    const file=el("input");file.type="file";file.accept="image/*";file.setAttribute("aria-label","Attach a picture instead of the drawing");
+    file.onchange=async()=>{attached=file.files[0]?await shrink(file.files[0]):null};
+    const send=el("button","btn primary","Send solution"),msg=el("div","err");
+    send.onclick=async()=>{
+      const pic=attached||(hasPhoto&&drew?cv.toDataURL("image/jpeg",.7):r.data.reply_photo);
+      if(!text.value.trim()&&!pic){msg.textContent="Type a solution, draw on the photo or attach a picture.";return}
+      send.disabled=true;
+      const u=await sb.from("help_requests").update({reply:text.value.trim()||null,reply_photo:pic,replied_at:new Date().toISOString()}).eq("id",h.id);
+      send.disabled=false;
+      if(u.error)msg.textContent=u.error.message;else loadHelp();
+    };
+    if(hasPhoto)c.append(el("div",null,"Draw on the photo to show the fix:"),cv,clear);
+    c.append(text,el("div",null,"Or attach a picture:"),file,send,msg);
+    if(r.data.reply_photo){const i=new Image();i.src=r.data.reply_photo;i.alt="Picture you sent";c.append(el("div",null,"Picture you sent:"),i)}
+  });
+  return c;
+}
+$("helpClear").addEventListener("click",async e=>{
+  const b=e.target;
+  if(b.textContent==="Delete solved"){b.textContent="Confirm delete";setTimeout(()=>b.textContent="Delete solved",3000);return}
+  const r=await sb.from("help_requests").delete().not("replied_at","is",null);
+  b.textContent="Delete solved";if(r.error)alert(r.error.message);loadHelp();
+});
+
+/* ---- items ---- */
+const SRC={tap:"Bell",voice:"Voice",key:"Keyboard",media:"Button",manual:"Set count",undo:"Undo",reset:"Reset"};
+const taskItem=r=>({type:"task",id:r.id,t:Date.parse(r.created_at),worker:r.worker,delta:r.delta,total:r.total,source:r.source,heard:r.heard});
+const attItem=r=>({type:"att",id:r.id,t:Date.parse(r.created_at),worker:r.worker,kind:r.kind});
+const ATT_TXT={time_in:"timed in",break_start:"started a break",break_end:"is back from break",time_out:"timed out"};
+
+/* ---- live ---- */
+function subscribe(){
+  if(chan)sb.removeChannel(chan);
+  chan=sb.channel("admin-live")
+    .on("postgres_changes",{event:"INSERT",schema:"public",table:"task_events"},p=>onTask(p.new))
+    .on("postgres_changes",{event:"INSERT",schema:"public",table:"attendance_events"},p=>onAtt(p.new))
+    .on("postgres_changes",{event:"UPDATE",schema:"public",table:"task_events"},reloadSoon)
+    .on("postgres_changes",{event:"DELETE",schema:"public",table:"task_events"},reloadSoon)
+    .on("postgres_changes",{event:"UPDATE",schema:"public",table:"attendance_events"},reloadSoon)
+    .on("postgres_changes",{event:"DELETE",schema:"public",table:"attendance_events"},reloadSoon)
+    .on("postgres_changes",{event:"*",schema:"public",table:"help_requests"},()=>loadHelp())
+    .subscribe(status=>{
+      chanUp=status==="SUBSCRIBED";
+      if(status==="SUBSCRIBED"){setLive(true);if(everLive)load();everLive=true}
+      else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"||status==="CLOSED")setLive(false,"Reconnecting…");
+    });
+}
+let reloadT=0;
+function reloadSoon(){clearTimeout(reloadT);reloadT=setTimeout(()=>{load();loadAcct()},500)}
+function setLive(on,txt){$("live").className="live"+(on?" on":"");$("liveTxt").textContent=on?"Live":(txt||"Connecting…")}
+function onTask(r){
+  if(r.day!==sel||seen.task.has(r.id))return;seen.task.add(r.id);
+  const w=worker(r.worker);w.count=r.total;w.lastTask=Date.parse(r.created_at);
+  const it=taskItem(r);feed.unshift(it);feed=feed.slice(0,FEED_MAX);
+  renderCards(r.worker);renderStats();addFeedRow(it);acctSoon();
+}
+function onAtt(r){
+  if(r.day!==sel||seen.att.has(r.id))return;seen.att.add(r.id);
+  const w=worker(r.worker);w.att.push({kind:r.kind,t:Date.parse(r.created_at)});w.att.sort((a,b)=>a.t-b.t);
+  const it=attItem(r);feed.unshift(it);feed=feed.slice(0,FEED_MAX);
+  renderCards(r.worker);renderStats();addFeedRow(it);
+}
+function renderAll(){renderCards();renderFeed();renderStats()}
+function renderStats(){
+  let work=0,brk=0,tasks=0;
+  W.forEach(w=>{const s=stateOf(w);if(s.state==="in")work++;if(s.state==="break")brk++;tasks+=w.count});
+  $("sWork").textContent=work;$("sBreak").textContent=brk;$("sTasks").textContent=tasks;
+}
+function renderCards(flashName){
+  const box=$("cards");box.textContent="";
+  const list=[...W.values()].map(w=>({w,s:stateOf(w)}));
+  const rank=x=>x.s.state==="in"?0:x.s.state==="break"?1:x.s.lastOut?2:3;
+  list.sort((a,b)=>rank(a)-rank(b)||a.w.name.localeCompare(b.w.name));
+  if(!list.length){box.appendChild(el("div","empty","No workers yet. They show up as soon as someone enters their name in the app."));return}
+  $("clearFilter").hidden=!filter;
+  for(const {w,s} of list){
+    const c=el("div","wc"+(filter===w.name?" sel":"")+(rank({s})===3&&!w.count?" off":"")+(flashName===w.name?" flash":""));
+    c.dataset.w=w.name;
+    const hd=el("div","hd");hd.appendChild(el("div","nm",w.name));
+    hd.appendChild(el("span","pillst "+s.state,s.state==="in"?"Working":s.state==="break"?"On break":s.lastOut?"Timed out":"Not in"));
+    c.appendChild(hd);
+    const big=el("div","big",String(w.count));big.appendChild(el("small",null,w.count===1?"task":"tasks"));c.appendChild(big);
+    const m=el("div","meta");
+    const row=(k,v,live)=>{const a=el("span",null,k+" ");const b=el("b",null,v);if(live)b.dataset.live=live;a.appendChild(b);m.appendChild(a)};
+    row("In",s.firstIn?tm(s.firstIn):"–");
+    row("Out",s.lastOut&&s.state==="out"?tm(s.lastOut):"–");
+    row("Break",dur(s.brk),"brk");
+    row("Worked",dur(s.worked),"wk");
+    row("AHT",fmtAht(s.worked,w.count),"aht");
+    row("Earned",money(w.count*16+Math.floor(w.count/600)*3100+pay.filter(p=>p.worker===w.name&&p.day===sel).reduce((t,p)=>t+Math.round(Number(p.amount)*1000),0)));
+    c.appendChild(m);
+    const last=el("div","meta");const l=el("span",null,"Last task ");const lb=el("b",null,w.lastTask?ago(w.lastTask):"–");if(w.lastTask)lb.dataset.live="last";l.appendChild(lb);last.appendChild(l);
+    c.appendChild(last);
+    const acts=el("div","wacts"),pinBtn=el("button","btn sm pinrst","Reset PIN"),delBtn=el("button","btn sm danger wdel","Delete worker");pinBtn.dataset.w=delBtn.dataset.w=w.name;acts.append(pinBtn,delBtn);c.appendChild(acts);
+    c._w=w;box.appendChild(c);
+  }
+}
+function tickLive(){
+  document.querySelectorAll(".wc").forEach(c=>{
+    const w=c._w;if(!w)return;const s=stateOf(w);
+    c.querySelectorAll("[data-live]").forEach(b=>{
+      const k=b.dataset.live;
+      b.textContent=k==="brk"?dur(s.brk):k==="wk"?dur(s.worked):k==="aht"?fmtAht(s.worked,w.count):ago(w.lastTask);
+    });
+  });
+}
+setInterval(tickLive,1000);
+$("cards").addEventListener("click",async e=>{
+  const delBtn=e.target.closest(".wdel");
+  if(delBtn){
+    const w=delBtn.dataset.w;
+    const typed=prompt("DELETE "+w+" and ALL of their data?\n\nThis permanently removes their counts, time entries, pay adjustments, help requests and voice recordings. It cannot be undone.\n\nType their name exactly to confirm:");
+    if(typed===null)return;
+    if(typed.trim()!==w){alert("The name didn't match, so nothing was deleted.");return}
+    delBtn.disabled=true;delBtn.textContent="Deleting…";
+    try{
+      /* 1. remove their audio files from Storage */
+      const paths=[];
+      for(let from=0;;from+=1000){
+        const q=await sb.from("recordings").select("path").eq("worker",w).range(from,from+999);
+        if(q.error)throw q.error;
+        q.data.forEach(r=>paths.push(r.path));
+        if(q.data.length<1000)break;
+      }
+      for(let i=0;i<paths.length;i+=100){const rm=await sb.storage.from("recordings").remove(paths.slice(i,i+100));if(rm.error)throw rm.error}
+      /* 2. remove every database row */
+      const r=await sb.rpc("admin_delete_worker",{p_worker:w});
+      if(r.error)throw r.error;
+      if(filter===w)filter=null;
+      alert(w+" and all of their data were deleted ("+(r.data&&r.data.tasks||0)+" task entries, "+paths.length+" recordings).");
+      load();loadAcct();
+    }catch(err){
+      delBtn.disabled=false;delBtn.textContent="Delete worker";
+      alert("Couldn't delete: "+(err.message||err)+"\n\nIf it says the function doesn't exist, run the newest supabase.sql again.");
+    }
+    return;
+  }
+  const pinBtn=e.target.closest(".pinrst");
+  if(pinBtn){
+    const w=pinBtn.dataset.w;
+    if(!confirm("Reset "+w+"'s PIN? They'll need to set a new one next time they sign in, on any phone, and any phone currently signed in under their name will be signed out."))return;
+    pinBtn.disabled=true;pinBtn.textContent="Resetting…";
+    const r=await sb.rpc("admin_reset_pin",{p_worker:w});
+    pinBtn.disabled=false;pinBtn.textContent="Reset PIN";
+    if(r.error)alert("Couldn't reset PIN: "+r.error.message);else alert(w+"'s PIN has been reset.");
+    return;
+  }
+  const c=e.target.closest(".wc");if(!c)return;
+  filter=filter===c.dataset.w?null:c.dataset.w;renderCards();renderFeed();
+});
+$("clearFilter").addEventListener("click",()=>{filter=null;renderCards();renderFeed()});
+
+function feedRow(it,isNew){
+  const r=el("div","fi"+(it.type==="att"?" att "+it.kind:"")+(isNew?" new":""));
+  r.appendChild(el("span","t",tm(it.t,true)));
+  const mid=el("span");
+  mid.appendChild(el("span","w",it.worker));
+  if(it.type==="att"){mid.appendChild(document.createTextNode(" "+ATT_TXT[it.kind]));r.appendChild(mid);r.appendChild(el("span","tot",""))}
+  else{
+    let txt;
+    if(it.source==="manual")txt=" set the count to "+it.total+" ("+(it.delta>0?"+":"−")+Math.abs(it.delta)+")";
+    else if(it.source==="reset")txt=" reset the count to 0";
+    else if(it.source==="undo")txt=" undid "+Math.abs(it.delta);
+    else txt=" +"+it.delta;
+    mid.appendChild(document.createTextNode(txt));
+    if(!["manual","reset","undo"].includes(it.source))mid.appendChild(el("span","tag",SRC[it.source]||it.source));
+    r.appendChild(mid);r.appendChild(el("span","tot","= "+it.total));
+  }
+  return r;
+}
+function renderFeed(){
+  const box=$("feed");box.textContent="";
+  const rows=feed.filter(i=>vis(i.worker));
+  if(!rows.length){box.appendChild(el("div","empty","Nothing yet for this day."));return}
+  rows.forEach(i=>box.appendChild(feedRow(i,false)));
+}
+function addFeedRow(it){
+  if(!vis(it.worker))return;
+  const box=$("feed");const first=box.firstChild;
+  if(first&&first.classList.contains("empty"))box.textContent="";
+  box.insertBefore(feedRow(it,true),box.firstChild);
+  while(box.children.length>FEED_MAX)box.lastChild.remove();
+}
+
+/* backup refresh, so the page stays current even if realtime events don't arrive */
+function refresh(){
+  if(document.visibilityState!=="visible"||$("app").hidden||$("cards").querySelector("button:disabled"))return;
+  load(true);
+}
+setInterval(refresh,10000);
+document.addEventListener("visibilitychange",refresh);
+
+/* ---- date controls ---- */
+$("dayIn").addEventListener("change",e=>{if(!e.target.value)return;sel=e.target.value;$("payDay").value=sel;follow=sel===today();load()});
+$("todayBtn").addEventListener("click",()=>{sel=today();follow=true;$("dayIn").value=sel;load()});
+setInterval(()=>{if(follow&&sel!==today()&&!$("app").hidden){sel=today();$("dayIn").value=sel;load()}},30000);
+
+/* ---- start ---- */
+(async()=>{
+  const {data}=await sb.auth.getSession();
+  if(data&&data.session)enter();else showLogin();
+})();
+})();

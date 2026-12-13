@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Screen room · Workdesk</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script src="js/theme.js"></script>
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/screen.css">
+</head>
+<body class="layout-app" data-nav="screen">
+<script src="js/shell.js"></script>
+
+<main id="main" class="room-app">
+  <div id="lobby">
+    <div class="lobby-card">
+      <span class="lobby-ic"><svg class="ic lg" aria-hidden="true"><use href="#i-screen"/></svg></span>
+      <h1>Screen room</h1>
+      <p class="lobby-sub">Room <b id="roomName">beth</b></p>
+      <input id="name" class="input" maxlength="30" placeholder="Put your name here" aria-label="Your name" autocomplete="nickname">
+      <button id="join" class="btn primary" disabled>Join the room</button>
+      <div id="online">Checking who’s online…</div>
+      <div id="err" role="alert"></div>
+    </div>
+  </div>
+
+  <header class="toolbar">
+    <div class="who">
+      <b id="people">Connecting…</b>
+    </div>
+    <span id="conn" class="status-pill" role="status" data-state="idle"></span>
+    <span id="res" class="res"></span>
+    <button class="btn sm" id="zoom" type="button"><svg class="ic" aria-hidden="true"><use href="#i-zoom"/></svg><span class="lbl">Actual size</span></button>
+    <button class="btn sm" id="full" type="button"><svg class="ic" aria-hidden="true"><use href="#i-maximize"/></svg><span class="lbl">Fullscreen</span></button>
+    <button class="btn sm" id="pop" type="button"><svg class="ic" aria-hidden="true"><use href="#i-pip"/></svg><span class="lbl">Float window</span></button>
+    <button class="btn sm" id="invite" type="button"><svg class="ic" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy invite link</span></button>
+  </header>
+
+  <div id="room">
+    <section id="stage-wrap" aria-label="Shared screen">
+      <div id="stage">
+        <div id="toasts"></div>
+        <div id="reactions" aria-hidden="true"></div>
+        <div id="talkBadge" hidden></div>
+        <div id="floatHint" hidden>
+          <span id="floatHintText"></span>
+          <button class="btn sm primary" id="floatOpen" type="button">Float on my screen</button>
+        </div>
+        <div id="empty">
+          <svg class="ic xl" aria-hidden="true"><use href="#i-screen"/></svg>
+          <p>Nobody is sharing yet.</p>
+          <small>Press <b>Share screen</b> below to start.</small>
+        </div>
+        <video id="video" autoplay playsinline muted hidden></video>
+      </div>
+    </section>
+    <aside class="chat" aria-label="Chat">
+      <div class="chat-head">Chat</div>
+      <div class="live-strip">
+        <div id="talking" role="status">🎤 Nobody is talking</div>
+        <div id="likes" role="status">👍 No likes yet</div>
+      </div>
+      <div id="likePop" aria-hidden="true"></div>
+      <div id="log" aria-live="polite"></div>
+      <form id="chat">
+        <input id="msg" class="input" maxlength="500" placeholder="Type a message" aria-label="Message" autocomplete="off">
+        <button class="btn primary">Send</button>
+      </form>
+    </aside>
+  </div>
+
+  <footer class="controls">
+    <button id="share" class="btn primary ctl" type="button"><svg class="ic" aria-hidden="true"><use href="#i-screen"/></svg><span class="lbl">Share screen</span></button>
+    <button id="mic" class="btn ctl" type="button">
+      <svg class="ic ic-on" aria-hidden="true"><use href="#i-mic"/></svg><svg class="ic ic-off" aria-hidden="true"><use href="#i-mic-off"/></svg><span class="lbl">Mic off</span>
+    </button>
+    <button id="like" class="btn ctl" type="button">
+      <svg class="ic" aria-hidden="true"><use href="#i-like"/></svg><span class="lbl">Like</span>
+    </button>
+    <button id="spk" class="btn ctl on" type="button">
+      <svg class="ic ic-on" aria-hidden="true"><use href="#i-volume"/></svg><svg class="ic ic-off" aria-hidden="true"><use href="#i-volume-off"/></svg><span class="lbl">Speaker on</span>
+    </button>
+  </footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="js/screen.js"></script>
+</body>
+</html>

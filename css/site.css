@@ -1,0 +1,48 @@
+/* ==========================================================================
+   Workdesk: shared design system (tokens, navigation, buttons, forms, cards)
+   ========================================================================== */
+@import url("nav.css");
+
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--font);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:var(--accent)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.2;letter-spacing:-.015em}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* App-style pages fill the viewport and never scroll as a whole */
+body.layout-app{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+
+/* ---------- buttons ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:9px 16px;border-radius:10px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font-weight:600;font-size:.92rem;line-height:1.2;text-decoration:none;transition:background .12s,border-color .12s,color .12s,box-shadow .12s}
+.btn:hover{background:var(--field)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
+.btn.primary,.btn.pri,.btn.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover,.btn.pri:hover,.btn.on:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,var(--line-strong))}
+.btn.danger:hover{background:var(--bad-soft)}
+.btn.sm{padding:5px 11px;font-size:.84rem;border-radius:8px}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--ink-2)}
+.btn.ghost:hover{background:var(--field);color:var(--ink)}
+
+/* ---------- forms ---------- */
+.input{width:100%;min-height:40px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--ink);transition:border-color .12s,box-shadow .12s}
+.input::placeholder{color:var(--mute)}
+.input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field{display:flex;flex-direction:column;gap:6px;font-size:.84rem;font-weight:600;color:var(--ink-2)}
+.field .input{font-weight:400;color:var(--ink)}
+
+/* ---------- surfaces ---------- */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:22px;box-shadow:var(--shadow-sm)}
+.card>h2{font-size:1.02rem;font-weight:650;margin-bottom:16px}
+.eyebrow{font-size:.74rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--accent)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:5px 12px;border-radius:999px;background:var(--surface);border:1px solid var(--line);font-size:.84rem;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.container{width:100%;max-width:1120px;margin:0 auto;padding:0 24px}
+.site-foot{padding:28px 24px 36px;text-align:center;color:var(--mute);font-size:.84rem}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}

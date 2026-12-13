@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timesheet · Workdesk</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script src="js/theme.js"></script>
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/timesheet.css">
+</head>
+<body data-nav="timesheet">
+<script src="js/shell.js"></script>
+
+<main id="main" class="container page">
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">Timesheet</p>
+      <h1>Cases and earnings</h1>
+    </div>
+    <span class="pill rate" id="rateText">Getting the latest USD to PHP rate…</span>
+  </header>
+
+  <nav class="subnav" aria-label="Timesheet sections">
+    <a href="timesheet.html" aria-current="page">My timesheet</a>
+    <a href="admin.html">Admin dashboard</a>
+  </nav>
+
+  <section id="login" class="card login-card" aria-labelledby="loginTitle">
+    <h2 id="loginTitle">Log in</h2>
+    <label class="field">Email <input class="input" id="email" type="email" autocomplete="username"></label>
+    <label class="field">Password <input class="input" id="pass" type="password" autocomplete="current-password"></label>
+    <button class="btn primary" id="loginBtn" type="button">Log in</button>
+    <div id="loginMsg" role="alert"></div>
+  </section>
+
+  <div id="app" hidden>
+    <div class="bar-row">
+      <span class="who-tag">Signed in as <b id="who"></b></span>
+      <button class="btn sm" id="logout" type="button"><svg class="ic" aria-hidden="true"><use href="#i-logout"/></svg>Log out</button>
+    </div>
+
+    <div class="two">
+      <section class="card" aria-labelledby="logTitle">
+        <h2 id="logTitle">Log a day</h2>
+        <div class="grid2">
+          <label class="field">Your name <input class="input" id="name"></label>
+          <label class="field">Work date <input class="input" id="date" type="date"></label>
+        </div>
+        <label class="field">Total cases for this date <input class="input" id="cases" type="number" min="0" step="1" inputmode="numeric" placeholder="600"></label>
+        <div class="grid2">
+          <label class="field">Clock in <input class="input" id="in" type="time"></label>
+          <label class="field">Clock out <input class="input" id="out" type="time"></label>
+        </div>
+        <div class="breaks-head"><span>Breaks</span><button class="btn sm" type="button" id="addBreak"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Add break</button></div>
+        <div id="breaks"></div>
+        <div class="save-row">
+          <button class="btn primary" id="save" type="button">Save day</button>
+          <div id="msg" class="msg" role="status"></div>
+        </div>
+      </section>
+
+      <section class="card earn" aria-labelledby="earnTitle">
+        <h2 id="earnTitle">This day’s earnings</h2>
+        <div class="big" id="php">₱0.00</div>
+        <div id="calc" class="calc"></div>
+        <div class="bonus">
+          <div class="bonus-bar" aria-hidden="true"><i id="bonusFill"></i></div>
+          <p id="next" class="mute"></p>
+        </div>
+      </section>
+    </div>
+
+    <h2 class="sec">Totals</h2>
+    <div class="stats">
+      <div class="stat"><span>Total cases</span><b id="tCases">0</b></div>
+      <div class="stat"><span>Hours worked</span><b id="tHours">0h 0m</b></div>
+      <div class="stat"><span>Case earnings</span><b id="tEarn"></b></div>
+      <div class="stat"><span id="trainLabel">Training pay</span><b id="tTraining"></b></div>
+      <div class="stat"><span>Bonus earnings</span><b id="tBonus"></b></div>
+      <div class="stat key"><span>Total balance</span><b class="big" id="balance"></b></div>
+    </div>
+
+    <h2 class="sec">Daily record</h2>
+    <div class="card table-card scroll">
+      <table class="n5">
+        <thead><tr><th>Date</th><th>In</th><th>Break</th><th>Out</th><th>Hours</th><th>Cases</th><th>USD</th><th>PHP</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+    <h2 class="sec">Bonuses</h2>
+    <div class="card table-card scroll">
+      <table class="n4">
+        <thead><tr><th>Date</th><th>Note</th><th>Bonus</th></tr></thead>
+        <tbody id="bonusRows"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+
+<footer class="site-foot">Workdesk &middot; Timesheet</footer>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="js/timesheet/common.js"></script>
+<script src="js/timesheet/timesheet.js"></script>
+</body>
+</html>

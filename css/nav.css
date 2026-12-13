@@ -1,0 +1,73 @@
+/* Workdesk colour tokens, icons and top navigation (shared by every page) */
+:root{
+  color-scheme:light;
+  --nav-h:60px;
+  --font:Inter,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+
+  --bg:#f3f5f9; --surface:#ffffff; --surface-2:#f8f9fc; --field:#f0f2f7;
+  --line:#e2e6ee; --line-strong:#ccd2de;
+  --ink:#141a26; --ink-2:#3d4658; --mute:#667085;
+
+  --accent:#3358d4; --accent-hover:#2a49b3; --accent-ink:#ffffff; --accent-soft:rgba(51,88,212,.10);
+  --ok:#157f56; --ok-soft:rgba(21,127,86,.12);
+  --warn:#955a06; --warn-soft:rgba(149,90,6,.13);
+  --bad:#c02f22; --bad-soft:rgba(192,47,34,.10);
+
+  --body:#b0594a; --cloth:#3f6aa8; --over:#7c5aa6;
+
+  --shadow-sm:0 1px 2px rgba(16,24,40,.06);
+  --shadow:0 1px 3px rgba(16,24,40,.07),0 12px 28px -12px rgba(16,24,40,.16);
+  --r:14px; --r-sm:10px;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0d1017; --surface:#151a24; --surface-2:#1a2030; --field:#1c2233;
+  --line:#262d3d; --line-strong:#364055;
+  --ink:#e8ebf2; --ink-2:#b6bdcc; --mute:#8b95a9;
+
+  --accent:#8aa2ff; --accent-hover:#a3b6ff; --accent-ink:#0b1020; --accent-soft:rgba(138,162,255,.14);
+  --ok:#4fcf9b; --ok-soft:rgba(79,207,155,.14);
+  --warn:#e3b45e; --warn-soft:rgba(227,180,94,.14);
+  --bad:#f28b7e; --bad-soft:rgba(242,139,126,.14);
+
+  --body:#e39b8b; --cloth:#8fb2e8; --over:#bba3e2;
+
+  --shadow-sm:0 1px 2px rgba(0,0,0,.4);
+  --shadow:0 1px 3px rgba(0,0,0,.4),0 14px 30px -12px rgba(0,0,0,.6);
+}
+
+[hidden]{display:none!important}
+
+/* icons */
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic.lg{width:22px;height:22px}
+
+/* skip link */
+.skip{position:absolute;left:-999px;top:8px;z-index:100;background:var(--accent);color:var(--accent-ink);padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:600}
+.skip:focus{left:12px}
+
+/* ---------- top navigation ---------- */
+.site-nav{position:sticky;top:0;z-index:30;flex:none;height:var(--nav-h);display:flex;align-items:center;gap:16px;padding:0 20px;
+  background:color-mix(in srgb,var(--surface) 90%,transparent);-webkit-backdrop-filter:saturate(1.4) blur(12px);backdrop-filter:saturate(1.4) blur(12px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:700;letter-spacing:-.02em;font-size:1.05rem}
+.brand-mark{width:30px;height:30px;flex:none}
+.nav-links{display:flex;gap:2px;margin-left:10px}
+.nav-links a{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:9px;color:var(--ink-2);text-decoration:none;font-weight:550;font-size:.92rem;transition:background .12s,color .12s}
+.nav-links a:hover{background:var(--field);color:var(--ink)}
+.nav-links a[aria-current="page"]{background:var(--accent-soft);color:var(--accent)}
+.nav-end{margin-left:auto;display:flex;align-items:center;gap:8px}
+.icon-btn{display:inline-grid;place-items:center;width:38px;height:38px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink-2);transition:background .12s,color .12s}
+.icon-btn:hover{background:var(--field);color:var(--ink)}
+html[data-theme="dark"] .ic-moon,html[data-theme="light"] .ic-sun{display:none}
+@media (max-width:720px){
+  .site-nav{padding:0 12px;gap:8px}
+  .brand-name{display:none}
+  .nav-links{margin-left:0}
+  .nav-links a{padding:9px 10px}
+  .nav-links a span{display:none}
+  .nav-links a[aria-current="page"] span{display:inline}
+}
+@media (max-width:480px){.nav-links a[aria-current="page"] span{display:none}}
+
+.site-nav{font:15px/1.5 var(--font)}
+.icon-btn{cursor:pointer}

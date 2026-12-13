@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notepad · Workdesk</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script src="js/theme.js"></script>
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/notes.css">
+</head>
+<body class="layout-app layout-notes" data-nav="notes">
+<script src="js/shell.js"></script>
+
+<main id="main" class="notes-main">
+<div class="app" id="app" data-tab="write">
+
+  <section class="panel p-write" aria-label="Write a note">
+    <div class="top">
+      <h1>Write a note</h1>
+      <div class="row top-tools">
+        <button class="status" id="status" type="button" title="Change room">connecting…</button>
+        <input id="me" maxlength="20" placeholder="your name" aria-label="Your name">
+        <button class="chip" id="sopBtn" type="button">SOP</button>
+      </div>
+    </div>
+    <p class="lbl">Category</p><div class="row" id="cats"></div>
+    <p class="lbl">Subcategory</p><div class="row" id="subs"></div>
+    <div id="refWrap" hidden>
+      <p class="lbl">Reference outfit <span id="refSel" class="refsel"></span> <button class="save" id="refZoom" type="button" hidden>enlarge</button></p>
+      <div class="refs" id="refs"></div>
+    </div>
+    <p class="lbl">Note · 30 words minimum</p>
+    <div class="hltool" id="hlTool">
+      <label class="wheel" title="Pick highlight color"><input type="color" id="hlColor" value="#ffff00" aria-label="Highlight color"></label>
+      <button class="btn sm" id="hlApply" type="button">Highlight selection</button>
+      <button class="btn sm" id="hlRemove" type="button">Remove highlight</button>
+    </div>
+    <div class="tawrap">
+      <textarea id="txt" placeholder="What is wrong, where exactly, and why it matches the label…" aria-label="Note text"></textarea>
+      <div class="tamirror" id="mirror" aria-hidden="true"></div>
+    </div>
+    <div class="meter"><i id="meter"></i></div>
+    <div class="bar">
+      <span class="count" id="count">0 / 30 words</span>
+      <div class="row"><button class="btn" id="clear" type="button">Clear</button><button class="btn pri" id="post" type="button" disabled>Post</button></div>
+    </div>
+    <div class="hint" id="hint"></div>
+    <div class="row words" id="words"></div>
+    <div class="sg">
+      <div class="sgh"><span>Suggestions</span><span class="sgh-r"><button class="save" id="saveTpl" type="button" style="display:none">save my text</button><span class="pg" id="pgS"></span></span></div>
+      <div class="tpls" id="tpls"></div>
+    </div>
+  </section>
+
+  <section class="panel p-notes" aria-label="Notes">
+    <div class="ph"><h2>Notes <span id="total"></span></h2><div class="pg" id="pgN"></div></div>
+    <div class="qrow">
+      <div class="search" role="search">
+        <svg class="si" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="q" type="text" placeholder="Search notes…" autocomplete="off" spellcheck="false" aria-label="Search notes">
+        <button class="sx" id="qx" type="button" aria-label="Clear search" hidden>✕</button>
+      </div>
+      <select id="sortSel" class="sel" aria-label="Sort notes" title="Sort">
+        <option value="new">Latest</option><option value="old">Oldest</option><option value="group">By category</option>
+      </select>
+      <select id="byF" class="sel" aria-label="Filter by author" title="Filter by author" hidden></select>
+    </div>
+    <div class="row filt" id="filters"></div>
+    <div class="row filt" id="subf"></div>
+    <div class="row filt filt-ref" id="reff"></div>
+    <div class="list" id="list"></div>
+    <div class="foot">
+      <button class="btn" id="copyAll" type="button">Copy all shown</button>
+    </div>
+  </section>
+</div>
+</main>
+
+<div class="tabs" role="tablist">
+  <button id="tabW" role="tab" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg>Write</button>
+  <button id="tabN" role="tab" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg>Notes</button>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<div class="ov" id="ov"><div class="dlg" role="dialog" aria-label="SOP reminders">
+  <div class="ph"><h2>SOP reminders</h2><button class="btn" id="ovx" type="button">Close</button></div>
+  <div id="sopBox"></div>
+</div></div>
+
+<div class="ov" id="roomOv"><div class="dlg" role="dialog" aria-label="Shared room">
+  <div class="ph"><h2>Shared room</h2></div>
+  <p>Both of you type the <b>same room code</b> to share notes live. Pick something private, at least 8 characters (letters, numbers, - or _). Anyone with the code can read and write the notes.</p>
+  <input id="roomIn" maxlength="40" placeholder="e.g. our-notes-2026" autocomplete="off" aria-label="Room code">
+  <div class="err" id="roomErr"></div>
+  <div class="row dlg-actions">
+    <button class="btn pri" id="roomGo" type="button">Join room</button>
+    <button class="btn" id="roomLocal" type="button">Use this device only</button>
+    <button class="btn" id="roomX" type="button">Cancel</button>
+  </div>
+</div></div>
+
+<div class="ov" id="edOv"><div class="dlg ed-dlg" role="dialog" aria-label="Edit note">
+  <div class="ph"><h2>Edit note</h2></div>
+  <p class="lbl">Category</p><div class="row" id="edCats"></div>
+  <p class="lbl">Subcategory</p><div class="row" id="edSubs"></div>
+  <div id="edRefWrap" hidden><p class="lbl">Reference outfit</p><div class="refs edrefs" id="edRefs"></div></div>
+  <p class="lbl">Note · 30 words minimum</p>
+  <div class="hltool">
+    <label class="wheel" title="Pick highlight color"><input type="color" id="edHlColor" value="#ffff00" aria-label="Highlight color"></label>
+    <button class="btn sm" id="edHlApply" type="button">Highlight selection</button>
+    <button class="btn sm" id="edHlRemove" type="button">Remove highlight</button>
+  </div>
+  <div class="tawrap edwrap">
+    <textarea id="edTxt" aria-label="Note text"></textarea>
+    <div class="tamirror" id="edMirror" aria-hidden="true"></div>
+  </div>
+  <div class="meter"><i id="edMeter"></i></div>
+  <div class="bar">
+    <span class="count" id="edCount">0 / 30 words</span>
+    <div class="row"><button class="btn" id="edCancel" type="button">Cancel</button><button class="btn pri" id="edSave" type="button">Save</button></div>
+  </div>
+</div></div>
+
+<div class="ov lb" id="lb"><img id="lbImg" alt=""><span id="lbCap"></span></div>
+
+<script src="js/notes/firebase-config.js"></script>
+<script src="js/notes/data.js"></script>
+<script src="js/notes/store.js"></script>
+<script src="js/notes/app.js"></script>
+</body>
+</html>
