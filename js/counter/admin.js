@@ -226,7 +226,7 @@ $("invCsv").addEventListener("click",()=>{
 function setView(v){
   acct=v==="acct";insOn=v==="ins";
   $("acct").hidden=!acct;$("insView").hidden=!insOn;
-  document.querySelector("main").hidden=document.querySelector(".stats").hidden=v!=="live";
+  document.querySelector("main").hidden=document.querySelector(".stats").hidden=$("race").hidden=v!=="live";
   $("acctBtn").textContent=acct?"Live view":"Accounting";$("insBtn").textContent=insOn?"Live view":"Work patterns";
   loadAcct();loadInsights();
 }
@@ -497,15 +497,15 @@ function onTask(r){
   if(r.day!==sel||seen.task.has(r.id))return;seen.task.add(r.id);
   const w=worker(r.worker);w.count=r.total;w.lastTask=Date.parse(r.created_at);
   const it=taskItem(r);feed.unshift(it);feed=feed.slice(0,FEED_MAX);
-  renderCards(r.worker);renderStats();addFeedRow(it);acctSoon();
+  renderCards(r.worker);renderStats();renderRace(r.worker,r.delta);addFeedRow(it);acctSoon();
 }
 function onAtt(r){
   if(r.day!==sel||seen.att.has(r.id))return;seen.att.add(r.id);
   const w=worker(r.worker);w.att.push({kind:r.kind,t:Date.parse(r.created_at)});w.att.sort((a,b)=>a.t-b.t);
   const it=attItem(r);feed.unshift(it);feed=feed.slice(0,FEED_MAX);
-  renderCards(r.worker);renderStats();addFeedRow(it);
+  renderCards(r.worker);renderStats();renderRace();addFeedRow(it);
 }
-function renderAll(){renderCards();renderFeed();renderStats()}
+function renderAll(){renderCards();renderFeed();renderStats();renderRace()}
 function renderStats(){
   let work=0,brk=0,tasks=0;
   W.forEach(w=>{const s=stateOf(w);if(s.state==="in")work++;if(s.state==="break")brk++;tasks+=w.count});
@@ -515,7 +515,7 @@ const phone=matchMedia("(max-width:700px)"),opened=new Set();
 /* on a phone each section folds away behind its heading; only Team starts open */
 document.querySelectorAll("#main section, #main aside").forEach(sec=>{
   const h=sec.querySelector("h2");sec.classList.add("sec");
-  if(sec.querySelector("#cards"))sec.classList.add("open");
+  if(sec.querySelector("#cards")||sec.id==="race")sec.classList.add("open");
   const sync=()=>{if(phone.matches){h.tabIndex=0;h.setAttribute("role","button");h.setAttribute("aria-expanded",sec.classList.contains("open"))}else["tabindex","role","aria-expanded"].forEach(a=>h.removeAttribute(a))};
   const toggle=e=>{if(!phone.matches||e.target.closest("select,button"))return;sec.classList.toggle("open");sync()};
   h.addEventListener("click",toggle);h.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();toggle(e)}});
@@ -555,7 +555,96 @@ function renderCards(flashName){
     c._w=w;box.appendChild(c);
   }
 }
+/* ---- live race: ranking, progress bars, AHT and pace, all moving as it happens ---- */
+const MINQ=5;   /* cases needed before someone's AHT counts in the "fastest" ranking */
+const race={mode:"cases",rows:new Map(),order:[],key:"",tickT:0};
+const secs=ms=>{const s=Math.round(ms/1000);return s<1?"<1s":s<60?s+"s":Math.floor(s/60)+"m "+pad(s%60)+"s"};
+const nth=n=>n+(n%100>=11&&n%100<=13?"th":({1:"st",2:"nd",3:"rd"})[n%10]||"th");
+function raceRow(name){
+  let r=race.rows.get(name);if(r)return r;
+  const e=el("div","rr"),rk=el("div","rk"),main=el("div","rmain"),top=el("div","rtop"),nm=el("b","rnm",name),st=el("span","pillst"),gap=el("span","rgap"),
+    track=el("div","rtrack"),fill=el("i"),stats=el("div","rst");
+  const cell=(cls,label)=>{const box=el("div",cls),b=el("b",null,"–");box.append(b,el("small",null,label));stats.appendChild(box);return b};
+  top.append(nm,st,gap);track.appendChild(fill);main.append(top,track);
+  const c=cell("rcnt","cases"),a=cell("raht","AHT"),p=cell("rph","cases / hr");
+  e.append(rk,main,stats);
+  r={e,rk,st,gap,fill,c,a,p};race.rows.set(name,r);return r;
+}
+function raceTick(txt){
+  const t=$("raceTick");t.textContent=txt;t.classList.add("hot");
+  clearTimeout(race.tickT);race.tickT=setTimeout(()=>{t.classList.remove("hot");t.textContent=race.mode==="speed"?"Ranked by average handling time, lowest first. Needs "+MINQ+" cases to qualify.":"Ranked by cases counted. Bars show distance to the leader."},12000);
+}
+function renderRace(flash,delta){
+  const board=$("raceBoard");if(!board)return;
+  $("raceTitle").textContent=sel===today()?"Live race":"Standings · "+sel;
+  const speed=race.mode==="speed";
+  const rows=[...W.values()].map(w=>{const s=stateOf(w);return{w,s,aht:w.count&&s.worked>0?s.worked/w.count:null,pace:s.worked>0?w.count/(s.worked/36e5):0}})
+    .filter(x=>x.w.count>0||x.s.firstIn);
+  const q=x=>x.aht!=null&&x.w.count>=MINQ;
+  const byName=(a,b)=>a.w.name.localeCompare(b.w.name);
+  rows.sort(speed
+    ?(a,b)=>(q(b)-q(a))||(q(a)?a.aht-b.aht:b.w.count-a.w.count)||byName(a,b)
+    :(a,b)=>b.w.count-a.w.count||(a.aht==null)-(b.aht==null)||(a.aht-b.aht)||byName(a,b));
+  board.classList.toggle("none",!rows.length);
+  if(!rows.length){
+    race.rows.forEach(r=>r.e.remove());race.rows.clear();race.order=[];
+    if(!board.querySelector(".empty"))board.appendChild(el("div","empty","Nobody has clocked in or counted a case yet. The race starts with the first one."));
+    return;
+  }
+  const stale=board.querySelector(".empty");if(stale)stale.remove();
+  const best=speed?rows.find(q):null,lead=speed?(best?best.aht:0):rows[0].w.count,keep=new Set();
+  rows.forEach((x,i)=>{
+    const n=x.w.name,r=raceRow(n),ahead=rows[i-1],next=rows[i+1];keep.add(n);
+    if(!r.e.isConnected)board.appendChild(r.e);
+    r.e.style.setProperty("--i",i);
+    r.e.classList.toggle("r1",i===0);r.e.classList.toggle("r2",i===1);r.e.classList.toggle("r3",i===2);
+    r.e.classList.toggle("idle",x.s.state!=="in");r.e.classList.toggle("unq",speed&&!q(x));
+    r.rk.textContent=i+1;
+    r.st.className="pillst "+x.s.state;r.st.textContent=x.s.state==="in"?"Working":x.s.state==="break"?"On break":x.s.lastOut?"Timed out":"Not in";
+    r.c.textContent=x.w.count;
+    r.a.textContent=fmtAht(x.s.worked,x.w.count);
+    r.p.textContent=x.pace?(x.pace>=10?Math.round(x.pace):x.pace.toFixed(1)):"–";
+    const pct=speed?(q(x)&&x.aht?best.aht/x.aht*100:0):(lead?x.w.count/lead*100:0);
+    r.fill.style.width=(pct>0?Math.max(pct,2):0)+"%";
+    let g;
+    if(speed){
+      if(!q(x))g=x.w.count<MINQ?"Needs "+(MINQ-x.w.count)+" more case"+(MINQ-x.w.count===1?"":"s"):"No clocked time yet";
+      else if(i===0)g="Fastest"+(next&&q(next)?" by "+secs(next.aht-x.aht)+" per case":"");
+      else g="+"+secs(x.aht-ahead.aht)+" per case vs "+ahead.w.name;
+    }else{
+      if(i===0)g=next?(next.w.count===x.w.count?"Tied for 1st":"Leading by "+(x.w.count-next.w.count)):"Leading";
+      else g=ahead.w.count===x.w.count?"Level with "+ahead.w.name:(ahead.w.count-x.w.count)+" behind "+ahead.w.name;
+    }
+    r.gap.textContent=g;
+  });
+  race.rows.forEach((r,n)=>{if(!keep.has(n)){r.e.remove();race.rows.delete(n)}});
+  board.style.setProperty("--n",rows.length);
+  /* who just passed whom */
+  const order=rows.map(x=>x.w.name),key=race.mode+"|"+sel;
+  if(race.key===key&&race.order.length){
+    for(let i=0;i<order.length;i++){
+      const was=race.order.indexOf(order[i]);
+      if(was>i&&race.order[i]&&race.order[i]!==order[i]){raceTick(order[i]+" moved up to "+nth(i+1)+", passing "+race.order[i]);break}
+    }
+  }
+  race.key=key;race.order=order;
+  /* a case was just counted */
+  const hit=flash&&race.rows.get(flash);
+  if(hit){
+    hit.e.classList.remove("flash");void hit.e.offsetWidth;hit.e.classList.add("flash");
+    hit.c.classList.remove("pop");void hit.c.offsetWidth;hit.c.classList.add("pop");
+    if(delta){const p=el("span","plus",delta>0?"+"+delta:String(delta));hit.e.appendChild(p);setTimeout(()=>p.remove(),1400)}
+  }
+}
+document.querySelectorAll(".race-seg button").forEach(b=>b.addEventListener("click",()=>{
+  race.mode=b.dataset.rk;
+  document.querySelectorAll(".race-seg button").forEach(x=>{const on=x===b;x.classList.toggle("on",on);x.setAttribute("aria-pressed",on)});
+  raceTick(race.mode==="speed"?"Ranked by average handling time, lowest first. Needs "+MINQ+" cases to qualify.":"Ranked by cases counted. Bars show distance to the leader.");
+  renderRace();
+}));
+$("raceTick").textContent="Ranked by cases counted. Bars show distance to the leader.";
 function tickLive(){
+  renderRace();
   document.querySelectorAll(".wc").forEach(c=>{
     const w=c._w;if(!w)return;const s=stateOf(w);
     c.querySelectorAll("[data-live]").forEach(b=>{

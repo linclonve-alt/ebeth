@@ -41,6 +41,16 @@
       <div class="stat"><b id="sBreak">0</b><span>On break</span></div>
       <div class="stat"><b id="sTasks">0</b><span>Cases counted</span></div>
     </div>
+    <section class="race" id="race">
+      <h2><span id="raceTitle">Live race</span>
+        <span class="race-seg" role="group" aria-label="Rank by">
+          <button class="btn sm chipf on" type="button" data-rk="cases" aria-pressed="true">Most cases</button>
+          <button class="btn sm chipf" type="button" data-rk="speed" aria-pressed="false">Fastest (AHT)</button>
+        </span>
+      </h2>
+      <div class="race-tick" id="raceTick" role="status" aria-live="polite"></div>
+      <div class="race-board" id="raceBoard"></div>
+    </section>
     <div id="insView" hidden>
       <div class="pay">
         <select id="insWorker" aria-label="Whose work patterns"></select>

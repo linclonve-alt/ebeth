@@ -6,7 +6,7 @@
   try { t = localStorage.getItem("theme"); } catch (e) {}
   if (t === "basic") t = "light";
   if (t !== "dark" && t !== "light") {
-    t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    t = "dark";   /* easiest on the eyes: dark unless the person chose light */
   }
   document.documentElement.setAttribute("data-theme", t);
 })();

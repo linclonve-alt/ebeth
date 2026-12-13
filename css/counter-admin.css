@@ -127,7 +127,7 @@ aside{position:sticky;top:76px}
 }
 
 /* ---- inside Workdesk: shared colours and room for the top bar ---- */
-:root{--gold:#f2b705;--mut:var(--mute);--card:var(--surface);--okbg:var(--ok-soft);--brkbg:var(--warn-soft);--offbg:var(--field)}
+:root{--gold:#d4a62a;--mut:var(--mute);--card:var(--surface);--okbg:var(--ok-soft);--brkbg:var(--warn-soft);--offbg:var(--field)}
 header{top:var(--nav-h)}
 aside{top:calc(var(--nav-h) + 76px)}
 .feed{max-height:calc(100dvh - var(--nav-h) - 130px)}
@@ -195,3 +195,52 @@ h2 .count:empty{display:none}
   #teamRows .barcell{justify-content:flex-start}
   #teamRows .barcell::before{min-width:44px}
 }
+
+/* ---- live race board ---- */
+.race{margin-bottom:22px}
+.race-seg{display:inline-flex;gap:4px}
+.race-seg .btn.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.race-tick{font-size:13px;color:var(--mut);min-height:20px;margin:-2px 0 8px}
+.race-tick.hot{color:var(--ink);font-weight:600}
+.race-board{--rh:78px;position:relative;height:calc(var(--n,0)*var(--rh) + 8px);background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.race-board.none{height:auto;border:0;background:none}
+.rr{position:absolute;left:8px;right:8px;top:6px;height:calc(var(--rh) - 6px);transform:translateY(calc(var(--i,0)*var(--rh)));
+  transition:transform .6s cubic-bezier(.3,.8,.3,1),opacity .3s;
+  display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:12px;padding:0 12px;border-radius:13px;border:1px solid transparent;background:var(--surface-2)}
+.rr.r1{border-color:var(--gold);background:color-mix(in srgb,var(--gold) 9%,var(--card))}
+.rr.idle{opacity:.6}
+.rk{font-size:22px;font-weight:300;text-align:center;font-variant-numeric:tabular-nums;color:var(--mut)}
+.rr.r1 .rk{color:var(--gold);font-weight:700}
+.rr.r2 .rk,.rr.r3 .rk{color:var(--ink-2);font-weight:500}
+.rtop{display:flex;align-items:center;gap:8px;min-width:0;margin-bottom:7px}
+.rnm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rgap{margin-left:auto;font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rtrack{height:14px;border-radius:99px;background:var(--line);overflow:hidden}
+.rtrack i{display:block;height:100%;width:0;border-radius:99px;background:var(--accent);transition:width .7s cubic-bezier(.3,.8,.3,1)}
+.rr.r1 .rtrack i{background:var(--gold)}
+.rr.unq .rtrack i{opacity:.5}
+.rr:not(.idle) .rtrack i{background-image:linear-gradient(90deg,transparent,rgba(255,255,255,.14),transparent);background-size:220% 100%;animation:rsheen 2.6s linear infinite}
+@keyframes rsheen{from{background-position:120% 0}to{background-position:-120% 0}}
+.rst{display:flex;gap:18px;text-align:right}
+.rst div{display:flex;flex-direction:column;width:96px}
+.rst .rcnt{width:84px}
+.rst b{font-size:19px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1.15}
+.rst .rcnt b{font-size:30px;font-weight:300;transform-origin:right center}
+.rst small{font-size:11px;color:var(--mut)}
+.rr.flash{animation:rflash 1s ease-out}
+@keyframes rflash{from{background:color-mix(in srgb,var(--accent) 28%,var(--card))}}
+.rcnt b.pop{animation:rpop .5s ease-out}
+@keyframes rpop{40%{transform:scale(1.22)}}
+.rr .plus{position:absolute;right:14px;top:3px;font-size:13px;font-weight:700;color:var(--ok);pointer-events:none;animation:rplus 1.3s ease-out forwards}
+@keyframes rplus{from{opacity:1;transform:translateY(4px)}to{opacity:0;transform:translateY(-12px)}}
+@media (max-width:700px){
+  .race-board{--rh:112px}
+  .rr{grid-template-columns:28px minmax(0,1fr);grid-template-rows:auto auto;row-gap:6px;align-content:center;padding:0 10px}
+  .rk{grid-row:1/3;font-size:18px}
+  .rst{grid-column:2;justify-content:space-between;text-align:left;gap:10px}
+  .rst div,.rst .rcnt{width:auto;flex:1}
+  .rst .rcnt b{font-size:24px}
+}
+
+/* dropdowns follow the theme instead of the browser's bright default */
+select.chipf,.pay select{background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;color-scheme:inherit}

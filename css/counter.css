@@ -221,7 +221,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system
 .box a,.panel a{color:var(--mut)}
 
 /* ---- inside Workdesk: shared colours and room for the top bar ---- */
-:root{--gold:#f2b705;--mut:var(--mute);--card:var(--surface);--okbg:var(--ok-soft);--brkbg:var(--warn-soft);--offbg:var(--field)}
+:root{--gold:#d4a62a;--mut:var(--mute);--card:var(--surface);--okbg:var(--ok-soft);--brkbg:var(--warn-soft);--offbg:var(--field)}
 .app{height:auto;min-height:calc(100dvh - var(--nav-h))}
 #bell{color:#d99a1e;width:min(62vw,30vh,320px)}
 .dh{top:var(--nav-h)}
@@ -234,7 +234,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system
 .bonusbox .track i,.mini .track i{background:var(--gold)}
 .bonuschip{font:inherit;font-size:14px;font-weight:700;margin-top:8px;background:var(--gold);color:#241800;border:0;border-radius:99px;padding:8px 16px;cursor:pointer}
 .bonuswin{position:fixed;left:0;right:0;top:calc(var(--nav-h) + 8px);z-index:42;display:flex;justify-content:center;padding:0 16px;pointer-events:none}
-.bw{pointer-events:auto;position:relative;width:100%;max-width:360px;background:var(--gold);color:#241800;border-radius:22px;padding:18px 18px 14px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;box-shadow:0 18px 50px rgba(0,0,0,.45);border:3px solid #fff;animation:bwin .5s cubic-bezier(.2,1.6,.4,1)}
+.bw{pointer-events:auto;position:relative;width:100%;max-width:360px;background:var(--gold);color:#241800;border-radius:22px;padding:18px 18px 14px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;box-shadow:0 18px 50px rgba(0,0,0,.45);border:3px solid #e9e3d2;animation:bwin .5s cubic-bezier(.2,1.6,.4,1)}
 .bw>strong{font-size:22px;font-weight:900;letter-spacing:.03em}
 .bw>b{font-size:46px;font-weight:900;line-height:1.05;font-variant-numeric:tabular-nums}
 .bw>span{font-size:14px;font-weight:600}

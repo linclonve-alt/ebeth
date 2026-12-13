@@ -4,14 +4,15 @@
   --nav-h:60px;
   --font:Inter,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
 
-  --bg:#f3f5f9; --surface:#ffffff; --surface-2:#f8f9fc; --field:#f0f2f7;
-  --line:#e2e6ee; --line-strong:#ccd2de;
-  --ink:#141a26; --ink-2:#3d4658; --mute:#667085;
+  /* soft paper palette: no pure white, no near-black, gentler contrast */
+  --bg:#e8e5dd; --surface:#f1eee7; --surface-2:#ebe8e0; --field:#e2ded4;
+  --line:#d5d0c4; --line-strong:#c2bcad;
+  --ink:#2c303a; --ink-2:#4b505c; --mute:#5f636d;
 
-  --accent:#3358d4; --accent-hover:#2a49b3; --accent-ink:#ffffff; --accent-soft:rgba(51,88,212,.10);
-  --ok:#157f56; --ok-soft:rgba(21,127,86,.12);
-  --warn:#955a06; --warn-soft:rgba(149,90,6,.13);
-  --bad:#c02f22; --bad-soft:rgba(192,47,34,.10);
+  --accent:#4a63b0; --accent-hover:#3d5497; --accent-ink:#f4f2ec; --accent-soft:rgba(74,99,176,.12);
+  --ok:#2f7658; --ok-soft:rgba(47,118,88,.13);
+  --warn:#85591a; --warn-soft:rgba(133,89,26,.14);
+  --bad:#a9473c; --bad-soft:rgba(169,71,60,.12);
 
   --body:#b0594a; --cloth:#3f6aa8; --over:#7c5aa6;
 
@@ -21,14 +22,14 @@
 }
 html[data-theme="dark"]{
   color-scheme:dark;
-  --bg:#0d1017; --surface:#151a24; --surface-2:#1a2030; --field:#1c2233;
-  --line:#262d3d; --line-strong:#364055;
-  --ink:#e8ebf2; --ink-2:#b6bdcc; --mute:#8b95a9;
+  --bg:#15181e; --surface:#1c2028; --surface-2:#21262f; --field:#242a34;
+  --line:#2d3441; --line-strong:#3b4353;
+  --ink:#cdd2dc; --ink-2:#a8afbd; --mute:#8790a2;
 
-  --accent:#8aa2ff; --accent-hover:#a3b6ff; --accent-ink:#0b1020; --accent-soft:rgba(138,162,255,.14);
-  --ok:#4fcf9b; --ok-soft:rgba(79,207,155,.14);
-  --warn:#e3b45e; --warn-soft:rgba(227,180,94,.14);
-  --bad:#f28b7e; --bad-soft:rgba(242,139,126,.14);
+  --accent:#8ea3e0; --accent-hover:#a2b3ea; --accent-ink:#12151c; --accent-soft:rgba(142,163,224,.14);
+  --ok:#6cbd9b; --ok-soft:rgba(108,189,155,.14);
+  --warn:#d3ae6c; --warn-soft:rgba(211,174,108,.14);
+  --bad:#dd9489; --bad-soft:rgba(221,148,137,.14);
 
   --body:#e39b8b; --cloth:#8fb2e8; --over:#bba3e2;
 
