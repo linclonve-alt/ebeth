@@ -39,7 +39,7 @@ header h1{margin:0;font-size:17px;font-weight:600;margin-right:auto}
 header input[type=date]{background:var(--card);border:1px solid var(--line);border-radius:999px;height:36px;padding:0 12px;color:var(--ink)}
 
 .wrap{max-width:1280px;margin:0 auto;padding:18px 20px 40px}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:20px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:20px}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
 .stat b{display:block;font-size:30px;font-weight:300;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.1}
 .stat span{font-size:12.5px;color:var(--mut)}
@@ -104,15 +104,10 @@ progress{display:block;width:100%;height:12px;accent-color:var(--accent);margin:
 .hq canvas{touch-action:none;cursor:crosshair}
 .hq textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;min-height:70px}
 
-/* clips */
 .clips{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
 .clip{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
 .clip:last-child{border-bottom:0}
 .clip.new{animation:flash .9s ease-out}
-.clip .pl{width:36px;height:36px;border-radius:50%;border:1px solid var(--line);background:var(--bg);cursor:pointer;display:grid;place-items:center;padding:0}
-.clip .pl:hover{border-color:var(--mut)}
-.clip .pl svg{width:14px;height:14px;fill:currentColor}
-.clip .pl.busy{opacity:.5}
 .clip .who{font-weight:600;font-size:14px}
 .clip .txt{color:var(--mut);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .clip .tm{color:var(--mut);font-size:12.5px;text-align:right;font-variant-numeric:tabular-nums}
@@ -169,7 +164,6 @@ aside{position:sticky;top:76px}
       <div class="stat"><b id="sWork">0</b><span>Working now</span></div>
       <div class="stat"><b id="sBreak">0</b><span>On break</span></div>
       <div class="stat"><b id="sTasks">0</b><span>Tasks counted</span></div>
-      <div class="stat"><b id="sClips">0</b><span>Voice clips</span></div>
     </div>
     <div id="acct" hidden>
       <div class="pay">
@@ -211,15 +205,11 @@ aside{position:sticky;top:76px}
             <span id="stFileTxt">Checking…</span><progress id="stFile" max="1" value="0" aria-label="File storage used"></progress>
             <span id="stDbTxt"></span><progress id="stDb" max="1" value="0" aria-label="Database used"></progress>
             <div class="pay" style="margin:10px 0 0">
-              <button class="btn sm" id="saveAll">Save all recordings</button>
-              <button class="btn sm" id="delAll">Delete all recordings</button>
+              <button class="btn sm" id="saveAll">Save old recordings</button>
+              <button class="btn sm" id="delAll">Delete old recordings</button>
             </div>
             <span id="stMsg" role="status"></span>
           </div>
-        </section>
-        <section>
-          <h2><span>Voice clips</span><select id="clipKind" class="chipf" aria-label="Show"><option value="">Everything</option><option value="cmd">Commands only</option><option value="full">Full recordings only</option></select></h2>
-          <div class="clips" id="clips"></div>
         </section>
       </div>
       <aside>
@@ -237,7 +227,6 @@ aside{position:sticky;top:76px}
   </div>
   <div class="sheet" id="invBody"></div>
 </div>
-<audio id="player" preload="none"></audio>
 
 <script>
 // Supabase publishable key: safe to be public. NEVER paste a secret / service_role key here.
@@ -288,8 +277,8 @@ const fmtAht=(ms,tasks)=>{if(!tasks||ms<=0)return "–";const s=Math.round(ms/ta
 /* ---- state ---- */
 let sel=today(),follow=true,filter=null,chan=null,everLive=false;
 const W=new Map();            /* name -> {name,count,att:[{kind,t}],lastTask} */
-let feed=[],clips=[];
-const seen={task:new Set(),att:new Set(),clip:new Set()};
+let feed=[];
+const seen={task:new Set(),att:new Set()};
 const FEED_MAX=300;
 const worker=n=>{let w=W.get(n);if(!w){w={name:n,count:0,att:[],lastTask:0};W.set(n,w)}return w};
 
@@ -316,22 +305,20 @@ async function enter(){
 /* ---- load a day ---- */
 async function load(){
   const day=sel;
-  const [wk,dc,at,te,rc]=await Promise.all([
+  const [wk,dc,at,te]=await Promise.all([
     sb.from("workers").select("name"),
     sb.from("daily_counts").select("worker,count").eq("day",day),
     sb.from("attendance_events").select("id,worker,kind,created_at").eq("day",day).order("created_at",{ascending:true}).limit(1000),
-    sb.from("task_events").select("id,worker,delta,total,source,heard,created_at").eq("day",day).order("created_at",{ascending:false}).limit(FEED_MAX),
-    sb.from("recordings").select("id,worker,path,duration_ms,heard,created_at").eq("day",day).order("created_at",{ascending:false}).limit(200)
+    sb.from("task_events").select("id,worker,delta,total,source,heard,created_at").eq("day",day).order("created_at",{ascending:false}).limit(FEED_MAX)
   ]);
   if(day!==sel)return;
-  const bad=[wk,dc,at,te,rc].find(x=>x.error);
+  const bad=[wk,dc,at,te].find(x=>x.error);
   if(bad){setLive(false,"Can't load: "+bad.error.message);return}
-  W.clear();feed=[];clips=[];seen.task.clear();seen.att.clear();seen.clip.clear();
+  W.clear();feed=[];seen.task.clear();seen.att.clear();
   wk.data.forEach(r=>worker(r.name));
   dc.data.forEach(r=>{worker(r.worker).count=r.count});
   at.data.forEach(r=>{seen.att.add(r.id);const w=worker(r.worker);w.att.push({kind:r.kind,t:Date.parse(r.created_at)});feed.push(attItem(r))});
   te.data.forEach(r=>{seen.task.add(r.id);const w=worker(r.worker);w.lastTask=Math.max(w.lastTask,Date.parse(r.created_at));feed.push(taskItem(r))});
-  rc.data.forEach(r=>{seen.clip.add(r.id);worker(r.worker);clips.push(clipItem(r))});
   feed.sort((a,b)=>b.t-a.t);feed=feed.slice(0,FEED_MAX);
   renderAll();
   loadPay();loadStorage();loadHelp();
@@ -473,7 +460,7 @@ async function loadStorage(){
   if(r.error){$("stFileTxt").textContent="Can't check storage: "+r.error.message;return}
   meter("stFile","Files",r.data.file_bytes,LIMIT.file);meter("stDb","Database",r.data.db_bytes,LIMIT.db);
   clipPaths=r.data.clips;
-  $("saveAll").textContent="Save all recordings ("+clipPaths.length+")";
+  $("saveAll").textContent="Save old recordings ("+clipPaths.length+")";
 }
 const say=t=>$("stMsg").textContent=t;
 const lock=on=>{busy=on;$("saveAll").disabled=$("delAll").disabled=on};
@@ -614,7 +601,6 @@ $("helpClear").addEventListener("click",async e=>{
 const SRC={tap:"Bell",voice:"Voice",key:"Keyboard",media:"Button",manual:"Set count",undo:"Undo",reset:"Reset"};
 const taskItem=r=>({type:"task",id:r.id,t:Date.parse(r.created_at),worker:r.worker,delta:r.delta,total:r.total,source:r.source,heard:r.heard});
 const attItem=r=>({type:"att",id:r.id,t:Date.parse(r.created_at),worker:r.worker,kind:r.kind});
-const clipItem=r=>({id:r.id,t:Date.parse(r.created_at),worker:r.worker,path:r.path,ms:r.duration_ms,heard:r.heard});
 const ATT_TXT={time_in:"timed in",break_start:"started a break",break_end:"is back from break",time_out:"timed out"};
 
 /* ---- live ---- */
@@ -623,7 +609,6 @@ function subscribe(){
   chan=sb.channel("admin-live")
     .on("postgres_changes",{event:"INSERT",schema:"public",table:"task_events"},p=>onTask(p.new))
     .on("postgres_changes",{event:"INSERT",schema:"public",table:"attendance_events"},p=>onAtt(p.new))
-    .on("postgres_changes",{event:"INSERT",schema:"public",table:"recordings"},p=>onClip(p.new))
     .on("postgres_changes",{event:"UPDATE",schema:"public",table:"task_events"},reloadSoon)
     .on("postgres_changes",{event:"DELETE",schema:"public",table:"task_events"},reloadSoon)
     .on("postgres_changes",{event:"UPDATE",schema:"public",table:"attendance_events"},reloadSoon)
@@ -649,21 +634,11 @@ function onAtt(r){
   const it=attItem(r);feed.unshift(it);feed=feed.slice(0,FEED_MAX);
   renderCards(r.worker);renderStats();addFeedRow(it);
 }
-function onClip(r){
-  if(r.day!==sel||seen.clip.has(r.id))return;seen.clip.add(r.id);
-  worker(r.worker);clips.unshift(clipItem(r));
-  renderClips(r.id);renderStats();
-}
-
-/* ---- render ---- */
-const vis=n=>!filter||filter===n;
-function stateOf(w){return summarize(w.att,endMs(w))}
-function endMs(w){return sel===today()?Date.now():(w.att.length?w.att[w.att.length-1].t:0)}
-function renderAll(){renderCards();renderClips();renderFeed();renderStats()}
+function renderAll(){renderCards();renderFeed();renderStats()}
 function renderStats(){
   let work=0,brk=0,tasks=0;
   W.forEach(w=>{const s=stateOf(w);if(s.state==="in")work++;if(s.state==="break")brk++;tasks+=w.count});
-  $("sWork").textContent=work;$("sBreak").textContent=brk;$("sTasks").textContent=tasks;$("sClips").textContent=clips.length;
+  $("sWork").textContent=work;$("sBreak").textContent=brk;$("sTasks").textContent=tasks;
 }
 function renderCards(flashName){
   const box=$("cards");box.textContent="";
@@ -745,9 +720,9 @@ $("cards").addEventListener("click",async e=>{
     return;
   }
   const c=e.target.closest(".wc");if(!c)return;
-  filter=filter===c.dataset.w?null:c.dataset.w;renderCards();renderClips();renderFeed();
+  filter=filter===c.dataset.w?null:c.dataset.w;renderCards();renderFeed();
 });
-$("clearFilter").addEventListener("click",()=>{filter=null;renderCards();renderClips();renderFeed()});
+$("clearFilter").addEventListener("click",()=>{filter=null;renderCards();renderFeed()});
 
 function feedRow(it,isNew){
   const r=el("div","fi"+(it.type==="att"?" att "+it.kind:"")+(isNew?" new":""));
@@ -780,48 +755,6 @@ function addFeedRow(it){
   box.insertBefore(feedRow(it,true),box.firstChild);
   while(box.children.length>FEED_MAX)box.lastChild.remove();
 }
-
-/* ---- clips ---- */
-const PLAY='<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z"/></svg>',PAUSE='<svg viewBox="0 0 16 16"><path d="M3.5 2h3.2v12H3.5zM9.3 2h3.2v12H9.3z"/></svg>';
-let playing=null;
-const FULL="Full recording";
-$("clipKind").addEventListener("change",()=>renderClips());
-let lastPlayed=null;
-function renderClips(newId){
-  const box=$("clips");box.textContent="";
-  const kind=$("clipKind").value,rows=clips.filter(c=>vis(c.worker)&&(!kind||(kind==="full")===(c.heard===FULL)));
-  if(!rows.length){box.appendChild(el("div","empty","No voice clips for this day."));return}
-  for(const c of rows){
-    const r=el("div","clip"+(c.id===newId?" new":""));
-    const b=el("button","pl");b.innerHTML=PLAY;b.setAttribute("aria-label","Play clip");b._c=c;
-    const mid=el("div");mid.appendChild(el("div","who",c.worker));
-    mid.appendChild(el("div","txt",c.heard===FULL?"Full recording":c.heard?"“"+c.heard+"”":"(no transcript)"));
-    r.appendChild(b);r.appendChild(mid);
-    r.appendChild(el("div","tm",tm(c.t,true)+(c.ms?" · "+Math.round(c.ms/1000)+"s":"")));
-    box.appendChild(r);
-  }
-}
-const player=$("player");
-$("clips").addEventListener("click",async e=>{
-  const b=e.target.closest(".pl");if(!b)return;
-  if(playing===b){player.pause();return}
-  if(playing){setPlay(playing,false)}
-  b.classList.add("busy");
-  const {data,error}=await sb.storage.from("recordings").createSignedUrl(b._c.path,600);
-  b.classList.remove("busy");
-  if(error||!data){b.title="Couldn't load this clip";return}
-  playing=b;lastPlayed=b._c;player.src=data.signedUrl;
-  try{await player.play();setPlay(b,true)}catch(x){playing=null}
-});
-function setPlay(b,on){b.innerHTML=on?PAUSE:PLAY}
-player.addEventListener("ended",()=>{
-  if(playing){setPlay(playing,false);playing=null}
-  const c=lastPlayed;if(!c||c.heard!==FULL)return;      /* full recordings play on, minute after minute */
-  const nx=clips.filter(x=>x.heard===FULL&&x.worker===c.worker&&x.t>c.t).sort((p,q)=>p.t-q.t)[0];
-  const b=nx&&[...$("clips").querySelectorAll(".pl")].find(x=>x._c===nx);
-  if(b)b.click();
-});
-player.addEventListener("pause",()=>{if(playing){setPlay(playing,false);playing=null}});
 
 /* ---- date controls ---- */
 $("dayIn").addEventListener("change",e=>{if(!e.target.value)return;sel=e.target.value;$("payDay").value=sel;follow=sel===today();load()});

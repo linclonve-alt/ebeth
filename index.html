@@ -247,7 +247,6 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system
     </div>
   </div>
   <div class="sub" id="bgState"></div>
-  <div class="rec" id="recState" hidden><i></i>Recording audio</div>
 
   <div class="count" id="count" aria-live="polite">0</div>
   <div class="labelrow"><span id="label">Tap the bell</span></div>
@@ -369,8 +368,6 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system
       <input type="text" id="cmd" placeholder="done, dan, then, finish, next" autocomplete="off">
     </label>
     <label class="sw"><span>Speak the total<small>Say the count after each voice command</small></span><input type="checkbox" id="speakToggle"></label>
-    <label class="sw"><span>Save voice clips<small>Sends the last 5 seconds to the admin when a command is heard</small></span><input type="checkbox" id="clipToggle"></label>
-    <label class="sw"><span>Record everything<small>While Voice is on and you are clocked in, the audio is recorded and sent to the admin. Paused on break and after Time Out.</small></span><input type="checkbox" id="fullToggle"></label>
     <label class="sw"><span>Bell sound</span><input type="checkbox" id="soundToggle"></label>
     <label class="sw"><span>Keep running in background<small>Keeps the screen awake and lets headphone or lock-screen buttons add a task</small></span><input type="checkbox" id="bgToggle"></label>
     <div class="note" id="voiceWarn" hidden></div>
@@ -430,7 +427,6 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system
       <input type="password" id="pinIn" inputmode="numeric" maxlength="8" autocomplete="off">
     </label>
     <div class="note2">New name? The PIN you type now becomes yours. Your name keeps your count, time in and logs together, on any phone or computer.</div>
-    <label class="sw"><span>While Voice is on <b>and you are clocked in</b>, this app records audio from your microphone and sends it to the admin, who can listen to it. Recording pauses on Break and after Time Out. You can see a red "Recording audio" light on the screen whenever it is recording.<small>Required once, on any name. You won't be asked again.</small></span><input type="checkbox" id="consentIn"></label>
     <div class="note" id="nameErr" hidden></div>
     <button class="pill primary big" type="submit">Continue</button>
     <button class="rst" type="button" id="signOut">Sign out</button>
@@ -464,9 +460,7 @@ window.VC_CONFIG={
 const $=id=>document.getElementById(id);
 const KEY="bellCounter.v1",IDB_NAME="bellCounter";
 const DEFAULT_CMD="done, dan, then, finish, next";
-const IS_ANDROID=/Android/i.test(navigator.userAgent);   /* Android may let only one thing use the mic: clips start after voice detection and switch themselves off if they get in its way */
-const CLIP_SECONDS=5,CLIP_RATE=8000;          /* voice clip: last 5 s at 8 kHz mono, about 80 KB */
-let st={count:0,cmd:DEFAULT_CMD,sound:true,bg:false,speak:true,clips:true,full:true,name:"",day:"",att:[],t:0};
+let st={count:0,cmd:DEFAULT_CMD,sound:true,bg:false,speak:true,name:"",day:"",att:[],t:0};
 
 /* ================= supabase ================= */
 const AUTH_KEY="bellCounter.auth";
@@ -550,7 +544,7 @@ function adopt(r){
   if(!r||typeof r!=="object"||!(r.t>st.t))return;
   Object.assign(st,{
     cmd:(r.cmd&&String(r.cmd).trim().toLowerCase()!=="done")?r.cmd:DEFAULT_CMD,   /* old default "done" -> new default list */
-    sound:r.sound!==false,bg:!!r.bg,speak:r.speak!==false,clips:r.clips!==false,full:r.full!==false,name:r.name||"",t:r.t});
+    sound:r.sound!==false,bg:!!r.bg,speak:r.speak!==false,name:r.name||"",t:r.t});
   if(r.day===todayStr()){st.day=r.day;st.count=r.count|0;st.att=Array.isArray(r.att)?r.att:[]}
   persistLocal();syncUI();render(false);updateName();
 }
@@ -563,7 +557,10 @@ const outbox={
   items:[],
   async load(){
     const a=await within(idb.all(),1500)||[];const have=new Set(this.items.map(x=>x.id));
-    a.forEach(x=>{if(!have.has(x.id))this.items.push(x)});this.items.sort((p,q)=>p.id-q.id);
+    a.forEach(x=>{
+      if(x.stage==="clip"){idb.del(x.id);return}          /* audio left unsent by an older version: throw it away */
+      if(x.clip){delete x.clip;idb.put(x)}                /* keep the count, drop its audio */
+      if(!have.has(x.id))this.items.push(x)});this.items.sort((p,q)=>p.id-q.id);
   },
   add(it){this.items.push(it);idb.put(it)},
   save(it){idb.put(it)},
@@ -592,9 +589,6 @@ async function pump(){
       }
       opDone(it,r.data);
     }
-    if(!lastFail){
-      for(const it of outbox.items.filter(x=>x.stage==="clip")){if(!(await sendClip(it))){lastFail=true;break}}
-    }
   }finally{pumping=false}
   clearTimeout(retryT);
   if(!lastFail&&outbox.items.length){pump();return}      /* something was added while we were busy */
@@ -604,26 +598,11 @@ async function pump(){
 }
 function opDone(it,d){
   if(it.kind==="task"){
-    if(it.clip){it.eventId=(d&&d.event_id)||null;it.stage="clip";outbox.save(it)}else outbox.remove(it);
+    outbox.remove(it);
     if(d&&typeof d.total==="number"&&it.day===st.day&&it.worker===st.name&&!outbox.pendingRpc("task")&&d.total!==st.count){
       st.count=d.total;persistLocal();render(false);
     }
   }else{outbox.remove(it);needRefresh=true}
-}
-async function sendClip(it){
-  if(navigator.onLine!==false)it.tries=(it.tries||0)+1;
-  if(it.tries>8){outbox.remove(it);return true}
-  if(!it.path){const ty=(it.clip.type||"audio/wav");it.path=it.day+"/"+uid()+(/mp4/.test(ty)?".m4a":/webm/.test(ty)?".webm":".wav");outbox.save(it)}
-  if(!it.uploaded){
-    let res;
-    try{res=await sb.storage.from("recordings").upload(it.path,it.clip.blob,{contentType:(it.clip.type||"audio/wav").split(";")[0],upsert:false})}catch(e){res={error:{message:String(e)}}}
-    const er=res&&res.error;
-    if(er&&!/exist|duplicate|409/i.test(String(er.statusCode||"")+" "+(er.message||""))){outbox.save(it);return false}
-    it.uploaded=true;outbox.save(it);
-  }
-  const r=await callRpc("attach_recording",{p_worker:it.worker,p_day:it.day,p_path:it.path,p_ms:it.clip.ms,p_heard:it.args.p_heard||null,p_event_id:it.eventId||null,p_at:atFor(it)});
-  if(r.error&&isTransient(r.error)){outbox.save(it);return false}
-  outbox.remove(it);return true;
 }
 function updateSaved(){
   const dot=$("savedDot"),txt=$("savedTxt");
@@ -658,19 +637,14 @@ function render(bump){
   $("count").textContent=st.count;
   document.title=(st.count?"("+st.count+") ":"")+"Bell Task Counter";
   if(bump){const c=$("count");c.classList.remove("pop");void c.offsetWidth;c.classList.add("pop")}
-  updateMedia();renderClock();syncFull();
+  updateMedia();renderClock();
 }
 function needName(){if(st.name)return false;openName(true);return true}
 function add(n,src,heardText){
   if(needName())return;
   ensureDay();
   n=n||1;st.count+=n;lastAdd=n;save();render(true);ring();
-  const clip=src==="voice"?grabClip():null;
-  if(src==="voice"&&st.clips&&micStream){
-    if(clip)silentClips=0;
-    else if(IS_ANDROID&&++silentClips>=3){silentClips=0;disableClips("Voice clips only recorded silence on this phone, so they were turned off. Counting still works.")}
-  }
-  enqueue({kind:"task",args:{p_delta:n,p_source:src,p_heard:heardText||null},clip});
+  enqueue({kind:"task",args:{p_delta:n,p_source:src,p_heard:heardText||null}});
   if(src==="voice")speakCount();
   $("label").textContent=(src==="voice"?"Heard it · ":"")+"+"+n;
   if(bonusesFor(st.count)>bonusesFor(st.count-n))$("label").textContent="Bonus earned: +$3.10";
@@ -731,18 +705,12 @@ $("countForm").addEventListener("submit",e=>{
 /* ================= name ================= */
 const nameSheet=$("nameSheet");let nameRequired=false;
 function updateName(){$("whoName").textContent=st.name||"Not signed in";$("acctName").textContent=st.name||"–"}
-function syncConsentRow(){
-  const already=hasConsent($("nameIn").value.replace(/\s+/g," ").trim());
-  $("consentIn").closest(".sw").hidden=already;$("consentIn").checked=already;
-}
 function openName(required,who){
   nameRequired=!!required;$("closeName").hidden=nameRequired;
   $("nameTitle").textContent=required?"What's your name?":"Change name";
   $("nameIn").value=who||st.name;$("pinIn").value="";$("nameErr").hidden=true;$("signOut").hidden=nameRequired;
-  syncConsentRow();
   nameSheet.classList.add("open");setTimeout(()=>$("nameIn").focus(),50);
 }
-$("nameIn").addEventListener("input",syncConsentRow);
 $("closeName").addEventListener("click",()=>nameSheet.classList.remove("open"));
 const nameError=t=>{$("nameErr").textContent=t;$("nameErr").hidden=false};
 $("nameForm").addEventListener("submit",async e=>{
@@ -750,17 +718,14 @@ $("nameForm").addEventListener("submit",async e=>{
   let n=$("nameIn").value.replace(/\s+/g," ").trim();
   if(!n){nameError("Please type your name.");return}
   if(outbox.items.some(x=>!sameName(x.worker,n))){nameError("Entries for another name are still saving. Try again shortly.");return}
-  const consentChecked=$("consentIn").checked;
-  if(!hasConsent(n)&&!consentChecked){nameError("Please check the box to agree to recording before continuing.");return}
   if(sb){
     const pin=$("pinIn").value.trim();
     if(!/^\d{4,8}$/.test(pin)){nameError("Type your PIN (4 to 8 digits).");return}
-    const r=await callRpc("worker_login",{p_name:n,p_pin:pin,p_consent:consentChecked});
+    const r=await callRpc("worker_login",{p_name:n,p_pin:pin});
     if(r.error){nameError("Can't sign in. Check your connection.");return}
     if(!r.data.ok){nameError(r.data.error);return}
     n=r.data.worker;setAuth({name:n,token:r.data.token});
-    if(r.data.consented)setConsent(n);
-  }else if(consentChecked)setConsent(n);
+  }
   const changed=!sameName(n,st.name);
   st.name=n;
   if(changed){st.count=0;st.att=[];lastAdd=0}
@@ -1003,11 +968,9 @@ document.addEventListener("keydown",e=>{
   if(!nameRequired)nameSheet.classList.remove("open");
 });
 function syncUI(){
-  $("cmd").value=st.cmd;$("soundToggle").checked=st.sound;$("speakToggle").checked=st.speak;$("bgToggle").checked=st.bg;$("clipToggle").checked=st.clips;$("fullToggle").checked=st.full;$("fullToggle").disabled=!st.clips;
+  $("cmd").value=st.cmd;$("soundToggle").checked=st.sound;$("speakToggle").checked=st.speak;$("bgToggle").checked=st.bg;
 }
 $("cmd").addEventListener("input",e=>{st.cmd=e.target.value;save()});
-$("clipToggle").addEventListener("change",e=>{st.clips=e.target.checked;save();syncUI();if(!st.clips)stopCapture();else if(wantListening)startCapture()});
-$("fullToggle").addEventListener("change",e=>{st.full=e.target.checked;save();syncFull()});
 $("soundToggle").addEventListener("change",e=>{st.sound=e.target.checked;save()});
 $("speakToggle").addEventListener("change",e=>{st.speak=e.target.checked;save();if(!st.speak){try{speechSynthesis.cancel()}catch(x){}}});
 
@@ -1029,96 +992,6 @@ function speakCount(){
   }catch(e){}
 }
 
-/* ================= voice clips: keep the last few seconds in memory, save them when a command is heard ================= */
-const FULL_SECONDS=60;                     /* each recording file is one minute, so a lost connection never loses more than that */
-let fullRec=null,fullTimer=0;
-const fullWanted=()=>!!(st.clips&&st.full&&hasConsent(st.name)&&micStream&&wantListening&&window.MediaRecorder&&summarize(st.att,Date.now()).state==="in");
-function recUI(){$("recState").hidden=!fullRec}
-function startFull(){
-  if(fullRec||!micStream)return;
-  const type=["audio/webm;codecs=opus","audio/webm","audio/mp4"].find(t=>MediaRecorder.isTypeSupported(t))||"";
-  let rec;
-  try{rec=new MediaRecorder(micStream,Object.assign({audioBitsPerSecond:16000},type?{mimeType:type}:{}))}catch(e){return}
-  const chunks=[],t0=Date.now(),day=st.day,worker=st.name;
-  rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
-  rec.onstop=()=>{
-    if(fullRec===rec){fullRec=null;clearTimeout(fullTimer)}
-    recUI();
-    const ms=Date.now()-t0;
-    if(chunks.length&&ms>2000&&sb&&worker){
-      const blob=new Blob(chunks,{type:rec.mimeType||type||"audio/webm"});
-      const it={id:nextId(),worker,day,at:t0,stage:"clip",kind:"full",args:{p_heard:"Full recording"},clip:{blob,ms,type:blob.type}};
-      outbox.add(it);pump();
-    }
-    if(fullWanted()&&!fullRec)startFull();   /* next minute */
-  };
-  fullRec=rec;
-  try{rec.start()}catch(e){fullRec=null;return}
-  fullTimer=setTimeout(()=>{try{if(rec.state==="recording")rec.stop()}catch(e){}},FULL_SECONDS*1000);
-  recUI();
-}
-function stopFull(){clearTimeout(fullTimer);const r=fullRec;if(r&&r.state==="recording"){try{r.stop()}catch(e){}}}
-function syncFull(){fullWanted()?startFull():stopFull()}
-let micStream=null,capNodes=null,ring_=null,ringPos=0,ringFilled=0,capStarting=false;
-async function startCapture(){
-  if(!st.clips||!hasConsent(st.name)||micStream||capStarting||!sb||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;
-  capStarting=true;
-  try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-    if(!wantListening){stream.getTracks().forEach(t=>t.stop());return}
-    const a=ctx();if(!a){stream.getTracks().forEach(t=>t.stop());return}
-    micStream=stream;
-    const src=a.createMediaStreamSource(stream),proc=a.createScriptProcessor(4096,1,1),mute=a.createGain();
-    mute.gain.value=0;
-    ring_=new Int16Array(CLIP_RATE*CLIP_SECONDS);ringPos=0;ringFilled=0;
-    const step=a.sampleRate/CLIP_RATE;let acc=0,cnt=0,ph=0;
-    proc.onaudioprocess=ev=>{
-      const x=ev.inputBuffer.getChannelData(0);
-      for(let i=0;i<x.length;i++){
-        acc+=x[i];cnt++;ph++;
-        if(ph>=step){
-          ph-=step;const v=Math.max(-1,Math.min(1,acc/cnt));
-          ring_[ringPos]=v<0?v*32768:v*32767;ringPos=(ringPos+1)%ring_.length;if(ringFilled<ring_.length)ringFilled++;
-          acc=0;cnt=0;
-        }
-      }
-    };
-    src.connect(proc);proc.connect(mute);mute.connect(a.destination);
-    capNodes={src,proc,mute};
-    syncFull();
-  }catch(e){micStream=null}finally{capStarting=false}
-}
-function stopCapture(){
-  stopFull();
-  try{capNodes&&(capNodes.src.disconnect(),capNodes.proc.disconnect(),capNodes.mute.disconnect())}catch(e){}
-  capNodes=null;
-  if(micStream){try{micStream.getTracks().forEach(t=>t.stop())}catch(e){}}
-  micStream=null;ring_=null;ringFilled=0;
-}
-function wavBlob(pcm,rate){
-  const n=pcm.length,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
-  const s=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
-  s(0,"RIFF");v.setUint32(4,36+n*2,true);s(8,"WAVE");s(12,"fmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
-  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);s(36,"data");v.setUint32(40,n*2,true);
-  new Int16Array(buf,44,n).set(pcm);
-  return new Blob([buf],{type:"audio/wav"});
-}
-let silentClips=0;
-/* if recording the clip gets in the way of hearing you (or only records silence), switch clips off so counting keeps working */
-function disableClips(why){
-  if(!st.clips)return;
-  st.clips=false;save();syncUI();stopCapture();
-  $("label").textContent=why;
-}
-function grabClip(){
-  if(!ring_||ringFilled<CLIP_RATE*.5)return null;
-  const n=ringFilled,out=new Int16Array(n),start=(ringPos-n+ring_.length)%ring_.length;
-  let peak=0;
-  for(let i=0;i<n;i++){const v=ring_[(start+i)%ring_.length];out[i]=v;const m=v<0?-v:v;if(m>peak)peak=m}
-  if(peak<40)return null;                       /* silent: the browser didn't give us the mic, nothing worth keeping */
-  return {blob:wavBlob(out,CLIP_RATE),ms:Math.round(n/CLIP_RATE*1000)};
-}
-
 /* ================= voice commands ================= */
 const micBtn=$("micBtn"),heard=$("heard"),warn=$("voiceWarn");
 function words(){return st.cmd.split(",").map(s=>s.trim().toLowerCase()).filter(Boolean)}
@@ -1131,14 +1004,7 @@ function countHits(text){
   }
   return n;
 }
-function onSpeech(text){
-  if(!text)return;
-  if(Date.now()<speakingUntil)return;
-  const n=countHits(text);
-  heard.textContent="“"+text.trim()+"”"+(n>0?"":" · not a command");
-  if(n>0)add(n,"voice",text.trim());
-}
-let wantListening=false,listening=false,rec=null;
+let wantListening=false,listening=false,rec=null,counted={};
 function setMic(on){
   listening=on;
   if(on&&!heard.textContent)heard.textContent="Voice mode ON · say “"+(words()[0]||"done")+"”";
@@ -1146,12 +1012,12 @@ function setMic(on){
   $("micTxt").textContent=on?"Voice mode ON":"Voice";
   if(!on&&!wantListening)heard.textContent="";
 }
-function showWarn(t){warn.textContent=t;warn.hidden=false;sheet.classList.add("open");stopCapture()}
+function showWarn(t){warn.textContent=t;warn.hidden=false;sheet.classList.add("open")}
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let pausedForSpeech=false,restarts=[];
 function scheduleRestart(){
   const now=Date.now();restarts=restarts.filter(t=>now-t<8000);restarts.push(now);
-  if(restarts.length>6){if(micStream)disableClips("Voice clips were turned off because they stopped voice detection.");wantListening=false;setMic(false);showWarn("Voice keeps stopping on this phone. Voice is off for now — the bell still counts. Tap Voice any time to try again.");return}
+  if(restarts.length>6){wantListening=false;setMic(false);showWarn("Voice keeps stopping on this phone. Voice is off for now — the bell still counts. Tap Voice any time to try again.");return}
   setTimeout(()=>{if(wantListening&&!rec&&!pausedForSpeech&&document.visibilityState==="visible")startVoice()},400);
 }
 function resumeAfterSpeech(){
@@ -1166,15 +1032,21 @@ function startVoice(){
     try{
       rec=new SR();rec.continuous=true;rec.interimResults=true;rec.lang=navigator.language||"en-US";
       rec.onstart=()=>setMic(true);
+      counted={};
       rec.onresult=ev=>{
         for(let i=ev.resultIndex;i<ev.results.length;i++){
-          const r=ev.results[i];
-          if(r.isFinal)onSpeech(r[0].transcript);                                   /* only finished phrases count */
-          else if(Date.now()>=speakingUntil)heard.textContent="… "+r[0].transcript.trim();   /* live preview: proves the phone hears you */
+          const r=ev.results[i],txt=r[0].transcript;
+          if(Date.now()<speakingUntil)continue;
+          /* count each command the instant it appears in the live text, without waiting for the phone to decide you stopped talking */
+          const n=countHits(txt),prev=counted[i]||0;
+          if(n>prev){counted[i]=n;heard.textContent="“"+txt.trim()+"”";add(n-prev,"voice",txt.trim())}
+          else if(r.isFinal){heard.textContent="“"+txt.trim()+"”"+(n>0?"":" · not a command")}
+          else heard.textContent="… "+txt.trim();
+          if(r.isFinal)delete counted[i];
         }
       };
       rec.onerror=ev=>{if(ev.error==="service-not-allowed"){wantListening=false;setMic(false);showWarn("Speech recognition is turned off on this phone. Voice is off for now — the bell still counts. iPhone or iPad: Settings > General > Keyboard > turn on Enable Dictation, and turn on Siri. Android: check Settings > Apps > [your browser] > Permissions > Microphone, and that Google app's voice features aren't disabled. Then tap Voice to try again.");return}if(ev.error==="not-allowed"){wantListening=false;setMic(false);showWarn("The microphone is blocked. Voice is off for now — the bell still counts. Allow microphone access for this site, then tap Voice to try again.");return}
-        if(ev.error==="audio-capture"){if(micStream)disableClips("Voice clips were turned off because they blocked the microphone.");wantListening=false;setMic(false);showWarn("The phone can't use the microphone right now. Voice is off for now — the bell still counts. Another app (a call, recorder or assistant) may be using it; close it, then tap Voice to try again.");return}
+        if(ev.error==="audio-capture"){wantListening=false;setMic(false);showWarn("The phone can't use the microphone right now. Voice is off for now — the bell still counts. Another app (a call, recorder or assistant) may be using it; close it, then tap Voice to try again.");return}
         if(ev.error==="network"){heard.textContent="Voice needs an internet connection. Check your signal.";return}
         if(ev.error==="no-speech"){heard.textContent="Didn't hear anything. Speak closer to the phone.";return}};
       rec.onend=()=>{setMic(false);rec=null;if(wantListening&&!pausedForSpeech&&document.visibilityState==="visible")scheduleRestart()};
@@ -1187,18 +1059,13 @@ function startVoice(){
 function stopVoice(){
   wantListening=false;
   if(rec){try{rec.stop()}catch(e){}rec=null}
-  setMic(false);stopCapture();
+  setMic(false);
 }
-const consentKey=n=>"bellCounter.consent."+String(n||"").toLowerCase();
-const hasConsent=n=>{try{return !!localStorage.getItem(consentKey(n))}catch(e){return true}};
-const setConsent=n=>{try{localStorage.setItem(consentKey(n),new Date().toISOString())}catch(e){}};
 micBtn.addEventListener("click",()=>{
   ctx();
   if(listening||wantListening){stopVoice();return}
   if(needName())return;
-  if((st.clips||st.full)&&!hasConsent(st.name)){showWarn("Please re-open your name to agree to recording, then try Voice again.");return}
   restarts=[];wantListening=true;startVoice();
-  if(IS_ANDROID)setTimeout(()=>{if(wantListening&&listening)startCapture()},1500);else startCapture();
 });
 document.addEventListener("visibilitychange",()=>{
   if(document.visibilityState==="visible"){
