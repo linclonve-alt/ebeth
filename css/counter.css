@@ -279,3 +279,25 @@ details.fold small,details.fold span{font-size:12.5px;color:var(--mut)}
 .money b{font-size:clamp(17px,5.4vw,22px)}
 .trio .box{padding:12px 10px}
 .trio b{font-size:clamp(15px,4.8vw,19px);white-space:nowrap}
+
+/* payment details + invoices */
+.field select{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:46px}
+.invlist{display:flex;flex-direction:column;gap:8px}
+.invrow{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;cursor:pointer;width:100%}
+.invrow:active{border-color:var(--mut)}
+.invrow b{font-weight:600}.invrow small{display:block;color:var(--mut);font-size:12.5px}
+.invdoc{display:flex;flex-direction:column;gap:10px;font-size:14px}
+.invdoc .meta{display:flex;flex-direction:column;gap:2px;color:var(--mut);font-size:13px}
+.invdoc .scrollx{overflow-x:auto}
+.invdoc table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.invdoc th,.invdoc td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.invdoc th:first-child,.invdoc td:first-child{text-align:left}
+.invdoc tfoot td{font-weight:600}
+.invdoc .due{font-size:18px;font-weight:600;margin:4px 0 0}
+.invdoc .payto{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:10px 14px}
+@media print{
+  body>*:not(#invSheet){display:none!important}
+  #invSheet{position:static;display:block!important;background:none}
+  #invCard{max-height:none;border:0;padding:0;background:#fff;color:#000}
+  #invCard h2 button,#invPrint{display:none}
+}

@@ -214,6 +214,12 @@ function openInvoice(name){
   add(cells("Total",rows));
   box.appendChild(table);
   box.appendChild(el("p","due","Amount due: "+money(sumBy(rows,"total"))));
+  const pay=el("p",null,"Pay to: loading…");box.appendChild(pay);
+  sb.from("worker_payment").select("method,account_name,account_number,bank_name").ilike("worker",name).maybeSingle().then(r=>{
+    if(invName!==name)return;
+    const p=r.data,M={gcash:"GCash",maya:"Maya",bank:"Bank transfer",paypal:"PayPal",other:"Other"};
+    pay.textContent=r.error?"Pay to: can't load payment details ("+r.error.message+")":p?"Pay to: "+(M[p.method]||p.method)+(p.bank_name?" · "+p.bank_name:"")+" · "+p.account_name+" · "+p.account_number:"Pay to: this worker hasn't added payment details yet.";
+  });
   inv={no,head,rows};
   $("inv").hidden=false;document.body.classList.add("invoicing");
 }

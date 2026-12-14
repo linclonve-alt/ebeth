@@ -307,7 +307,7 @@ $("nameForm").addEventListener("submit",async e=>{
 async function signOutNow(onErr){
   await pump();
   if(outbox.items.length){onErr("Still saving. Try again shortly.");return}
-  stopVoice();setAuth(null);resetHelp();helpSheet.classList.remove("open");st.name="";st.count=0;st.att=[];lastAdd=0;save();render(false);updateName();
+  stopVoice();setAuth(null);resetHelp();resetPay();helpSheet.classList.remove("open");st.name="";st.count=0;st.att=[];lastAdd=0;save();render(false);updateName();
   [countSheet,sheet,hubSheet,acctSheet].forEach(x=>x.classList.remove("open"));
   openName(true);
 }
@@ -571,7 +571,7 @@ sheet.addEventListener("click",e=>{if(e.target===sheet)sheet.classList.remove("o
 nameSheet.addEventListener("click",e=>{if(e.target===nameSheet&&!nameRequired)nameSheet.classList.remove("open")});
 document.addEventListener("keydown",e=>{
   if(e.key!=="Escape")return;
-  [sheet,countSheet,hubSheet,acctSheet].forEach(s=>s.classList.remove("open"));
+  [sheet,countSheet,hubSheet,acctSheet,paySheet,invSheet].forEach(s=>s.classList.remove("open"));
   if(!nameRequired)nameSheet.classList.remove("open");
 });
 function syncUI(){
@@ -1152,6 +1152,99 @@ $("helpBtn").addEventListener("click",()=>{
 $("closeHelp").addEventListener("click",()=>{helpSheet.classList.remove("open");editingHelp=0;badge()});
 buildAsk();
 setInterval(()=>{if(document.visibilityState==="visible")loadHelp()},5000);
+
+/* ================= payment details + year-end invoices ================= */
+/* Every Dec 31 at 10:00 PM Philippine time the server cuts off and makes each worker's invoice,
+   due at 11:00 PM. Philippine time is UTC+8 all year, so the instants below are fixed. */
+const paySheet=$("paySheet"),invSheet=$("invSheet");
+const METHODS={gcash:"GCash",maya:"Maya",bank:"Bank transfer",paypal:"PayPal",other:"Other"};
+const NUM_LABEL={gcash:"GCash number",maya:"Maya number",bank:"Account number",paypal:"PayPal email",other:"Account number or handle"};
+let payInfo=null,invoices=[],payLoaded=false;
+const phtStamp=ms=>new Date(ms).toLocaleString("en-US",{timeZone:"Asia/Manila",month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit"})+" PHT";
+function nextCycle(){
+  const nowMs=Date.now();let y=new Date(nowMs+8*3600e3).getUTCFullYear();
+  const at=yy=>({cut:Date.UTC(yy,11,31,14,0),due:Date.UTC(yy,11,31,15,0)});   /* 22:00 and 23:00 PHT = 14:00 and 15:00 UTC */
+  if(nowMs>at(y).due)y++;
+  return at(y);
+}
+const payErrText=e=>e.code==="28000"?"Please sign in again first.":(e.code==="42883"||e.code==="PGRST202")?"Payment details aren't set up on the server yet. Ask the admin.":"Can't reach the server. Check your connection.";
+function payMsg(t,ok){const m=$("payMsg");m.textContent=t;m.className=ok?"note2 okmsg":"note";m.hidden=!t}
+function renderPayNext(){
+  const c=nextCycle();
+  $("payNext").textContent=phtStamp(c.cut);
+  $("payNextSub").textContent="Cut-off. Your invoice is made then and is due "+phtStamp(c.due)+"."+(payInfo?"":" Add your payment details below so it shows on the invoice.");
+}
+function syncPayForm(){
+  const m=$("payMethod").value;
+  $("payBankRow").hidden=m!=="bank";$("payNumLabel").textContent=NUM_LABEL[m];
+}
+$("payMethod").addEventListener("change",syncPayForm);
+function fillPayForm(){
+  const p=payInfo||{};
+  $("payMethod").value=p.method||"gcash";$("payBank").value=p.bank_name||"";
+  $("payName").value=p.account_name||"";$("payNum").value=p.account_number||"";syncPayForm();
+}
+function renderInvList(msg){
+  const box=$("invList");box.textContent="";
+  if(msg||!invoices.length){const d=document.createElement("div");d.className="note2";d.textContent=msg||"No invoice yet. Your first one is made at the next cut-off.";box.appendChild(d);return}
+  invoices.forEach((v,i)=>{
+    const b=document.createElement("button");b.type="button";b.className="invrow";
+    b.innerHTML="<span><b>"+esc(v.no)+"</b><small>Due "+esc(phtStamp(Date.parse(v.due_at)))+"</small></span><b>"+esc(peso(v.total_milli))+"</b>";
+    b.addEventListener("click",()=>openInvoiceDoc(i));box.appendChild(b);
+  });
+}
+async function loadPay(){
+  if(!sb||!st.name)return;
+  const nm=st.name;
+  const [a,b]=await Promise.all([callRpc("get_payment_info",{p_worker:nm}),callRpc("get_invoices",{p_worker:nm})]);
+  if(nm!==st.name)return;
+  if(a.error||b.error){renderInvList(payErrText(a.error||b.error));return}
+  payInfo=a.data||null;invoices=Array.isArray(b.data)?b.data:[];payLoaded=true;
+  if(document.activeElement&&paySheet.contains(document.activeElement))return;   /* don't wipe what they are typing */
+  fillPayForm();renderPayNext();renderInvList();
+}
+function openPay(){
+  if(needName())return;
+  payMsg("");fillPayForm();renderPayNext();renderInvList(payLoaded?"":"Loading…");
+  paySheet.classList.add("open");loadPay();
+}
+$("rowPay").addEventListener("click",()=>{closeHub();openPay()});
+$("closePay").addEventListener("click",()=>paySheet.classList.remove("open"));
+$("payForm").addEventListener("submit",async e=>{
+  e.preventDefault();payMsg("");
+  if(!sb){payMsg("Not connected, so payment details can't be saved right now.",false);return}
+  const method=$("payMethod").value,bank=$("payBank").value.trim(),name=$("payName").value.trim(),num=$("payNum").value.trim();
+  if(method==="bank"&&!bank){payMsg("Type the bank name.");return}
+  if(name.length<2){payMsg("Type the account holder name.");return}
+  if(num.length<4){payMsg("Type your "+NUM_LABEL[method].toLowerCase()+".");return}
+  if(method==="paypal"&&!/^\S+@\S+\.\S+$/.test(num)){payMsg("PayPal needs the email address of your account.");return}
+  const b=$("paySave");b.disabled=true;b.textContent="Saving…";
+  const r=await callRpc("save_payment_info",{p_worker:st.name,p_method:method,p_name:name,p_number:num,p_bank:method==="bank"?bank:null});
+  b.disabled=false;b.textContent="Save payment details";
+  if(r.error){payMsg(payErrText(r.error));return}
+  if(!r.data||!r.data.ok){payMsg((r.data&&r.data.error)||"Couldn't save your payment details.");return}
+  payInfo={method,account_name:name,account_number:num,bank_name:method==="bank"?bank:null};
+  renderPayNext();payMsg("Saved. This will appear on your next invoice.",true);
+});
+function openInvoiceDoc(i){
+  const v=invoices[i];if(!v)return;
+  const to=v.pay_to||payInfo;   /* invoices made before details were added show what is saved now */
+  const usdc=m=>"$"+num(m/1000,3);
+  const rows=(v.lines||[]).map(d=>"<tr><td>"+esc(d.day)+"</td><td>"+(d.tasks|0)+"</td><td>"+usdc(d.base)+"</td><td>"+usdc(d.auto)+"</td><td>"+usdc((d.bonus|0)+(d.training|0))+"</td><td>"+usdc(d.total)+"</td></tr>").join("");
+  const sum=k=>(v.lines||[]).reduce((t,d)=>t+(Number(d[k])||0),0);
+  $("invTitle").textContent="Invoice "+v.no;
+  $("invDoc").innerHTML='<div class="invdoc">'+
+    '<div class="meta"><span>Worker: '+esc(st.name)+'</span><span>Period: '+esc(v.period_start)+" to "+esc(v.period_end)+'</span><span>Cut-off: '+esc(phtStamp(Date.parse(v.cutoff_at)))+'</span><span>Due: '+esc(phtStamp(Date.parse(v.due_at)))+'</span><span>'+esc(fxNote())+'</span></div>'+
+    '<div class="scrollx"><table><thead><tr><th>Date</th><th>Cases</th><th>Case pay</th><th>600 bonus</th><th>Other pay</th><th>Total</th></tr></thead><tbody>'+rows+'</tbody>'+
+    '<tfoot><tr><td>Total</td><td>'+sum("tasks")+'</td><td>'+usdc(sum("base"))+'</td><td>'+usdc(sum("auto"))+'</td><td>'+usdc(sum("bonus")+sum("training"))+'</td><td>'+usdc(v.total_milli)+'</td></tr></tfoot></table></div>'+
+    '<p class="due">Amount due: '+esc(money(v.total_milli))+'</p>'+
+    '<div class="payto"><b>Pay to</b><br>'+(to?esc(METHODS[to.method]||to.method)+(to.bank_name?" · "+esc(to.bank_name):"")+"<br>"+esc(to.account_name)+"<br>"+esc(to.account_number):"No payment details saved yet.")+'</div></div>';
+  invSheet.classList.add("open");
+}
+$("closeInv").addEventListener("click",()=>invSheet.classList.remove("open"));
+$("invPrint").addEventListener("click",()=>print());
+[paySheet,invSheet].forEach(x=>x.addEventListener("click",e=>{if(e.target===x)x.classList.remove("open")}));
+function resetPay(){payInfo=null;invoices=[];payLoaded=false;[paySheet,invSheet].forEach(x=>x.classList.remove("open"))}
 
 /* ================= start ================= */
 loadFx(renderDash);setInterval(()=>loadFx(renderDash),3600e3);
