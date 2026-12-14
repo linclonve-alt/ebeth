@@ -23,9 +23,12 @@ for (const e of "😀 😂 😊 😍 🤔 🧐 😮 😱 😢 😡 👍 👎 �
   $("emojis").append(el("button", { textContent: e, onclick: () => { $("text").value += e; $("text").focus(); } }));
 
 async function start() {
-  myName = $("name").value.trim();
+  myName = nameBox.value.trim();
+  step = "checking for a saved sign-in";
   let { data: { session } } = await db.auth.getSession();
+  step = "signing in";
   if (!session) session = (await ok(db.auth.signInAnonymously())).session;
+  step = "joining the room";
   me = session.user.id;
   joinError = "";
   await ok(db.from("members").upsert({ room, uid: me, name: myName }, { onConflict: "room,uid" }));
@@ -117,9 +120,14 @@ async function markRead(newest) {
     await ok(db.from("cursors").upsert({ room, topic, uid: me, seen_at: latest.created_at }, { onConflict: "topic,uid" }));
 }
 
-let joinError = "Still joining. Try again in a few seconds.";
+let joinError = "", step = "waiting for Join";
 async function post(extra) {
-  if (!me) { alert(joinError); throw new Error(joinError); }
+  if (!me) {
+    const why = joinError || "Not signed in yet. Stuck at: " + step;
+    alert(why);
+    if (step === "waiting for Join") document.body.append(joinScreen);
+    throw new Error(why);
+  }
   await ok(db.from("messages").insert({ room, topic, name: myName, tag: $("tag").value || null, ...extra }));
   later();
 }
@@ -175,6 +183,22 @@ $("gear").onclick = async () => {
 document.onvisibilitychange = () => { if (!document.hidden && me) later(); };
 $("settings").onclose = later;
 
-$("join").oncancel = e => e.preventDefault();
-$("join").onclose = () => { if (!$("name").value.trim()) return $("join").showModal(); start().catch(e => { joinError = "Could not join the chat: " + [e.status, e.code, e.message].filter(Boolean).join(" "); alert(joinError); }); };
-$("join").showModal();
+// Join screen, built here so it shows even if the page's popup box is missing or blocked.
+const nameBox = el("input", { placeholder: "Your name", maxLength: 30, required: true });
+nameBox.style.cssText = "width:min(280px,80vw);padding:12px 16px;font-size:16px;border-radius:24px;border:1px solid #888";
+const joinButton = el("button", { textContent: "Join chat" });
+joinButton.style.cssText = "width:min(280px,80vw);padding:12px;font-size:16px;font-weight:600;border:0;border-radius:24px;background:#0866ff;color:#fff";
+const joinScreen = el("form", {}, el("b", { textContent: "Join the case" }), nameBox, joinButton);
+joinScreen.style.cssText = "position:fixed;inset:var(--nav-h,0px) 0 0 0;z-index:1000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:var(--bg,#fff);color:var(--ink,#111)";
+joinScreen.onsubmit = e => {
+  e.preventDefault();
+  if (!nameBox.value.trim()) return;
+  joinScreen.remove();
+  joinError = "";
+  start().catch(err => {
+    joinError = "Could not join the chat: " + [err.status, err.code, err.message].filter(Boolean).join(" ");
+    alert(joinError);
+    document.body.append(joinScreen);
+  });
+};
+document.body.append(joinScreen);
