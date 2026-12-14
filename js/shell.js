@@ -9,6 +9,7 @@
     '<symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></symbol>' +
     '<symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><path d="m9.5 11 2.5-2.5 2.5 2.5M12 8.5V13"/></symbol>' +
     '<symbol id="i-notes" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>' +
+    '<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.4 7.5L3 21l1.5-5.4A8.5 8.5 0 1 1 21 12z"/></symbol>' +
     '<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>' +
     '<symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>' +
     '<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>' +
@@ -33,7 +34,8 @@
     { id: "home",      href: "index.html",     label: "Home",        icon: "home" },
     { id: "screen",    href: "screen.html",    label: "Screen room", icon: "screen" },
     { id: "notes",     href: "notes.html",     label: "Notepad",     icon: "notes" },
-    { id: "counter",   href: "counter.html",   label: "Bell counter", icon: "bell" }
+    { id: "counter",   href: "counter.html",   label: "Bell counter", icon: "bell" },
+    { id: "chat",      href: "chat.html",      label: "Group chat",   icon: "chat" }
   ];
 
   var mark =
