@@ -27,6 +27,7 @@ async function start() {
   let { data: { session } } = await db.auth.getSession();
   if (!session) session = (await ok(db.auth.signInAnonymously())).session;
   me = session.user.id;
+  joinError = "";
   await ok(db.from("members").upsert({ room, uid: me, name: myName }, { onConflict: "room,uid" }));
   await ok(db.from("topics").upsert({ id: room, room, name: "General" }, { onConflict: "id", ignoreDuplicates: true }));
   const f = { schema: "public", filter: "room=eq." + room };
@@ -116,7 +117,9 @@ async function markRead(newest) {
     await ok(db.from("cursors").upsert({ room, topic, uid: me, seen_at: latest.created_at }, { onConflict: "topic,uid" }));
 }
 
+let joinError = "Still joining. Try again in a few seconds.";
 async function post(extra) {
+  if (!me) { alert(joinError); throw new Error(joinError); }
   await ok(db.from("messages").insert({ room, topic, name: myName, tag: $("tag").value || null, ...extra }));
   later();
 }
@@ -173,5 +176,5 @@ document.onvisibilitychange = () => { if (!document.hidden && me) later(); };
 $("settings").onclose = later;
 
 $("join").oncancel = e => e.preventDefault();
-$("join").onclose = () => { if (!$("name").value.trim()) return $("join").showModal(); start().catch(e => toast(e.message)); };
+$("join").onclose = () => { if (!$("name").value.trim()) return $("join").showModal(); start().catch(e => { joinError = "Could not join the chat: " + [e.status, e.code, e.message].filter(Boolean).join(" "); alert(joinError); }); };
 $("join").showModal();
