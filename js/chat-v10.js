@@ -53,7 +53,7 @@ function connect() {
   if (channel) { db.removeChannel(channel); channel = null; }
   connected = false;
   const f = { schema: "public", filter: "room=eq." + room };
-  const ch = channel = db.channel("room:" + room + ":" + Date.now(), { config: { presence: { key: me } } });
+  const ch = channel = db.channel("room:" + room, { config: { presence: { key: me } } });
   for (const table of ["messages", "topics", "members", "cursors"])
     for (const event of ["INSERT", "UPDATE"]) ch.on("postgres_changes", { ...f, table, event }, later);
   ch.on("postgres_changes", { schema: "public", table: "messages", event: "DELETE" }, later)
@@ -104,6 +104,8 @@ async function refresh() {
   const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
   if (paths.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(paths, 86400))) signed[s.path] = s.signedUrl;
   if (n !== seq) return;
+  // Bell-counter updates ("ara timed in") are posted under an admin's uid; show them as plain status lines instead.
+  for (const m of [...ms, ...last]) if (m.system) m.uid = "system";
   topicNames = Object.fromEntries(tp.map(x => [x.id, x.name]));
   reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse();
   topicList = tp;
@@ -264,6 +266,12 @@ function render() {
   const stick = () => { if (bottom) list.scrollTop = list.scrollHeight; };
   let prev;
   const rows = shown.flatMap(m => {
+    if (m.system) {
+      prev = undefined;
+      let sn = nodes.get(m.id);
+      if (!sn) nodes.set(m.id, sn = { sig: "sys", row: el("div", { id: m.id, className: "sysmsg" }, el("small", { textContent: m.body + " · " + new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) })) });
+      return [sn.row];
+    }
     const mine = m.uid === me, at = new Date(m.created_at), who = members.find(x => x.uid === m.uid)?.name || m.name;
     const gap = !prev || at - new Date(prev.created_at) > 900000, first = gap || prev.uid !== m.uid;
     prev = m;
@@ -459,7 +467,7 @@ function alertNew(m) {
   if (lastAlertAt === null) { lastAlertAt = at; return; } // first load: stay quiet about old messages
   if (at <= lastAlertAt) return;                           // also ignores the "newest" changing after an unsend
   lastAlertAt = at;
-  if (m.uid === me || mentionsMe(m)) return; // mentions get their own, louder alert
+  if (m.uid === me || m.system || mentionsMe(m)) return; // mentions get their own, louder alert
   ding();
   if (document.hasFocus() && !document.hidden) return;
   unread++; badge();

@@ -169,3 +169,7 @@ dialog textarea{border:0;background:var(--soft);color:var(--ink);border-radius:1
 .solve-note b{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:#31a24c}
 .solve-note p{margin:2px 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .solve-note p:last-child{margin-bottom:0}
+
+/* v10: status lines from the bell counter */
+#chat .sysmsg{align-self:center;margin:6px 0;padding:3px 12px;border-radius:12px;background:var(--soft);text-align:center;max-width:90%}
+#chat .sysmsg small{font-size:12px}

@@ -170,3 +170,79 @@ create trigger messages_solved_guard before insert or update on public.messages
 -- 5. Profile pictures -----------------------------------------------------------------------
 -- The picture itself is stored in the existing private "chat" storage bucket; this is just its path.
 alter table public.members add column if not exists avatar text;
+
+-- 6. Built-in admins: anyone using the name "makru" or "beth" is an admin ---------------------
+-- (names are matched ignoring case and spaces at the ends). To change the list, edit the array below.
+-- Note: the chat has no passwords, so anybody who types one of these names gets admin.
+create or replace function public.builtin_admin_names() returns text[]
+language sql immutable as $$ select array['makru', 'beth'] $$;
+
+create or replace function public.first_member_is_admin() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if lower(btrim(new.name)) = any (public.builtin_admin_names()) then
+    insert into public.room_admins (room, uid) values (new.room, new.uid) on conflict do nothing;
+  end if;
+  return new;
+end $$;
+drop trigger if exists members_first_admin on public.members;
+create trigger members_first_admin after insert or update of name on public.members
+  for each row execute function public.first_member_is_admin();
+
+insert into public.room_admins (room, uid)
+select room, uid from public.members where lower(btrim(name)) = any (public.builtin_admin_names())
+on conflict do nothing;
+
+-- Built-in admins can't be removed from the member list.
+create or replace function public.set_room_admin(p_room uuid, p_uid uuid, p_admin boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.room_admins where room = p_room and uid = auth.uid()) then
+    raise exception 'Only admins can do that';
+  end if;
+  if p_admin then
+    insert into public.room_admins (room, uid) values (p_room, p_uid) on conflict do nothing;
+  else
+    if exists (select 1 from public.members where room = p_room and uid = p_uid and lower(btrim(name)) = any (public.builtin_admin_names())) then
+      raise exception 'This admin is built in and can''t be removed';
+    end if;
+    if (select count(*) from public.room_admins where room = p_room) <= 1 then
+      raise exception 'A room needs at least one admin';
+    end if;
+    delete from public.room_admins where room = p_room and uid = p_uid;
+  end if;
+end $$;
+
+-- 7. Bell counter -> group chat status lines -------------------------------------------------
+-- The bell counter lives in a different Supabase project, so it calls this function over the web.
+-- It builds the text itself from a fixed list of events, so it can't be used to post anything else.
+alter table public.messages add column if not exists system boolean not null default false;
+
+create or replace function public.post_bell_event(p_worker text, p_event text, p_count int default null, p_room uuid default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare r uuid := p_room; a uuid; nm text; txt text;
+begin
+  nm := left(btrim(regexp_replace(coalesce(p_worker, ''), '[@[:cntrl:]]', '', 'g')), 40);
+  if nm = '' then return; end if;
+  txt := case p_event
+    when 'time_in'     then '🟢 ' || nm || ' timed in'
+    when 'break_start' then '☕ ' || nm || ' is on break'
+    when 'break_end'   then '▶️ ' || nm || ' is back from break'
+    when 'time_out'    then '🔴 ' || nm || ' timed out'
+    when 'milestone'   then case when p_count between 100 and 100000 and p_count % 100 = 0 then '🎯 ' || nm || ' reached ' || p_count || ' tasks' end
+    when 'bonus'       then '🎉 ' || nm || ' reached the 600 task bonus'
+  end;
+  if txt is null then return; end if;
+  -- No room given: use the room that was active most recently.
+  if r is null then select room into r from public.messages order by created_at desc limit 1; end if;
+  if r is null then return; end if;
+  select uid into a from public.room_admins where room = r limit 1;
+  if a is null then return; end if;
+  -- Light spam guard: no identical line within 20 s, and at most 20 status lines a minute.
+  if exists (select 1 from public.messages where room = r and system and body = txt and created_at > now() - interval '20 seconds') then return; end if;
+  if (select count(*) from public.messages where room = r and system and created_at > now() - interval '1 minute') >= 20 then return; end if;
+  insert into public.messages (id, room, topic, uid, name, body, system)
+  values (gen_random_uuid(), r, r, a, 'Bell counter', txt, true);
+end $$;
+revoke all on function public.post_bell_event(text, text, int, uuid) from public;
+grant execute on function public.post_bell_event(text, text, int, uuid) to anon, authenticated;

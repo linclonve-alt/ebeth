@@ -185,9 +185,10 @@ function needName(){if(st.name)return false;openName(true);return true}
 function add(n,src,heardText){
   if(needName())return;
   ensureDay();
-  n=n||1;const had=bonusesToday();st.count+=n;lastAdd=n;save();render(true);ring();
+  n=n||1;const had=bonusesToday(),was=st.count;st.count+=n;lastAdd=n;save();render(true);ring();
   enqueue({kind:"task",args:{p_delta:n,p_source:src,p_heard:heardText||null}});
   const got=bonusesToday()-had;
+  if(window.ChatFeed)ChatFeed.tasks(st.name,st.day,was,st.count,got>0?bonusesEver():0);
   if(src==="voice")speakCount(got>0?". Bonus added!":"");
   $("label").textContent=(src==="voice"?"Heard it · ":"")+"+"+n;
   if(got>0)celebrate(got);
@@ -335,6 +336,7 @@ function clockTo(kind){
   st.att=st.att.concat([{kind,at:new Date().toISOString()}]);
   save();renderClock();
   enqueue({kind:"clock",args:{p_kind:kind}});
+  if(window.ChatFeed)ChatFeed.clock(st.name,kind);
 }
 $("btnIn").addEventListener("click",()=>{if(summarize(st.att,Date.now()).state==="out")clockTo("time_in")});
 $("btnBreak").addEventListener("click",()=>{

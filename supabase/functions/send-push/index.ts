@@ -24,8 +24,9 @@ Deno.serve(async (req) => {
 
   // Claim the message so a retried webhook can't notify twice. Read the real row, not the payload.
   const { data: msg } = await admin.from("messages").update({ push_sent: true })
-    .eq("id", record.id).eq("push_sent", false).select("id,room,topic,uid,name,body,image").maybeSingle();
+    .eq("id", record.id).eq("push_sent", false).select("id,room,topic,uid,name,body,image,system").maybeSingle();
   if (!msg) return new Response("Already sent", { status: 200 });
+  if (msg.system) return new Response("Status line, no push", { status: 200 });
 
   const [{ data: subs }, { data: topic }, { data: members }] = await Promise.all([
     admin.from("push_subscriptions").select("endpoint,p256dh,auth,uid").eq("room", msg.room).neq("uid", msg.uid),
