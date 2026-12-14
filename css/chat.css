@@ -112,12 +112,25 @@ body.chat #chat main{display:flex}
 #chat #bell{background:none;padding:8px;display:grid;place-items:center;color:var(--mute)}
 #chat #bell.on{color:var(--blue)}
 #chat #bell.on .ic{fill:currentColor;fill-opacity:.2}
-#notify,#people{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin-bottom:12px}
-#notify button,#people button{text-align:left}
+.set-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:17px}
+#settings .set-head button{width:32px;height:32px;padding:0;border-radius:50%}
+.set-row{display:flex;align-items:center;gap:10px;padding:10px 0}
+.set-row>span,#settings summary>span{flex:1;min-width:0}
+#settings small{display:block;color:var(--mute);font-size:12px;font-weight:400}
+#settings button.small{flex:none;font-size:13px;padding:5px 12px}
+#settings .switch{flex:none;width:44px;height:26px;padding:3px;border-radius:13px;background:var(--line);transition:background .15s}
+#settings .switch::before{content:"";display:block;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0004;transition:translate .15s}
+#settings .switch[aria-checked="true"]{background:var(--accent)}
+#settings .switch[aria-checked="true"]::before{translate:18px}
+#settings details{border-top:1px solid var(--line)}
+#settings summary{display:flex;align-items:center;gap:10px;padding:12px 0;cursor:pointer;list-style:none}
+#settings summary::-webkit-details-marker{display:none}
+#settings summary::after{content:"›";font-size:20px;color:var(--mute);transition:rotate .15s}
+#settings details[open]>summary::after{rotate:90deg}
+#people{display:flex;flex-direction:column;gap:8px;padding-bottom:12px;max-height:40dvh;overflow:auto}
 .person-row{display:flex;align-items:center;gap:10px}
 .person-row .av{width:30px;height:30px;font-size:13px}
-.person-row span:not(.av){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.person-row button{flex:none;font-size:13px;padding:5px 12px}
+.person-row .who{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 dialog{max-height:90dvh;overflow:auto}
 
 /* v10: @mentions */
@@ -173,3 +186,4 @@ dialog textarea{border:0;background:var(--soft);color:var(--ink);border-radius:1
 /* v10: status lines from the bell counter */
 #chat .sysmsg{align-self:center;margin:6px 0;padding:3px 12px;border-radius:12px;background:var(--soft);text-align:center;max-width:90%}
 #chat .sysmsg small{font-size:12px}
+#settings .av{display:inline-grid;place-items:center;flex:none;border-radius:50%;color:#fff;font-weight:600}

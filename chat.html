@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#3358d4">
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/site.css">
-<link rel="stylesheet" href="css/chat.css?v=10">
+<link rel="stylesheet" href="css/chat.css?v=11">
 </head>
 <body class="layout-app chat" data-nav="chat">
 <script src="js/shell.js"></script>
@@ -47,14 +47,18 @@
   </footer>
 </main>
 </div>
-<dialog id="settings"><form method="dialog">
-  <p><b>Notifications</b></p>
+<dialog id="settings" aria-labelledby="setTitle"><form method="dialog">
+  <div class="set-head"><b id="setTitle">Chat settings</b><button aria-label="Close">✕</button></div>
   <div id="notify"></div>
-  <div id="people"></div>
-  <p><b>Supabase usage (free plan)</b></p>
-  <div id="usage">Loading…</div>
-  <p><small>Monthly realtime messages (limit 2M) and egress (5 GB) can’t be read from the chat. <a href="https://supabase.com/dashboard/org/_/usage" target="_blank">Check them in your dashboard</a>.</small></p>
-  <button>Close</button>
+  <details>
+    <summary><span>Members<small id="memberSummary"></small></span></summary>
+    <div id="people"></div>
+  </details>
+  <details>
+    <summary><span>Storage usage<small>Supabase free plan</small></span></summary>
+    <div id="usage">Loading…</div>
+    <p><small>Monthly realtime messages (limit 2M) and egress (5 GB) can’t be read from the chat. <a href="https://supabase.com/dashboard/org/_/usage" target="_blank">Check them in your dashboard</a>.</small></p>
+  </details>
 </form></dialog>
 <dialog id="cropper"><form method="dialog" onsubmit="return false">
   <p><b>Profile photo</b><br><small>Drag to move, use the slider to zoom. The circle is what everyone will see.</small></p>
@@ -71,6 +75,6 @@
 <div id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat-v10.js"></script>
+<script src="js/chat-v10.js?v=11"></script>
 </body>
 </html>

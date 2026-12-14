@@ -96,6 +96,12 @@ create policy push_own_delete on public.push_subscriptions for delete to authent
 create policy push_own_select on public.push_subscriptions for select to authenticated using (uid = auth.uid());
 -- The send-push function reads this table with the service role key, which bypasses these policies.
 
+-- Table permissions. Newer Supabase projects no longer grant these automatically, which shows up as
+-- "permission denied for table ..." (and an empty admin list). Row level security above still limits the rows.
+grant select on public.room_admins to authenticated;
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
+grant select, insert, update, delete on public.room_admins, public.push_subscriptions to service_role;
+
 -- Lets the function make sure each message is pushed only once.
 alter table public.messages add column if not exists push_sent boolean not null default false;
 

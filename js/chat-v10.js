@@ -14,6 +14,7 @@ let hasSolved = false, hasAvatar = false, solvedCount = 0, people = [];
 function renderOnline() {
   $("online").replaceChildren(...people.map(p => el("div", { className: "person" }, avatar(p.name, p.uid), el("small", { textContent: p.name }))));
 }
+let adminError = "";
 let admins = [], connected = false, reconnectTimer, retry = 0;
 const signed = {};
 const isAdmin = () => admins.includes(me);
@@ -99,6 +100,7 @@ async function refresh() {
   solvedCount = solvedRows.count || 0;
   // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
   admins = (adm.data || []).map(a => a.uid);
+  adminError = adm.error?.message || "";
   mentionList = (mentionRows.data || []).filter(mentionsMe);
   const rx = await db.from("reactions").select("*").eq("room", room);
   const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
@@ -542,19 +544,37 @@ async function setAdmin(x, make) {
   await ok(db.rpc("set_room_admin", { p_room: room, p_uid: x.uid, p_admin: make }));
   ping(); await refresh(); renderSettings();
 }
+// Same list as builtin_admin_names() in the SQL; the server is what enforces it.
+const BUILTIN_ADMINS = ["makru", "beth"];
 function renderSettings() {
   const state = pushState();
-  const btn = (text, fn) => el("button", { type: "button", textContent: text, onclick: fn });
+  const btn = (text, fn, props = {}) => el("button", { type: "button", textContent: text, onclick: fn, ...props });
+  const toggle = (label, hint, on, fn, extra) => {
+    const sw = btn("", fn, { className: "switch", role: "switch", ariaLabel: label });
+    sw.setAttribute("aria-checked", on);
+    return el("div", { className: "set-row" }, el("span", {}, label, el("small", { textContent: hint })), extra, sw);
+  };
+  const pushHint = state === "on" ? "On for this device"
+    : state === "blocked" ? "Blocked. Allow it in your browser settings."
+    : iOS && !installed ? "iPhone: Share, Add to Home Screen, then open from there."
+    : state === "unsupported" ? "Not supported in this browser" : "Off";
   $("notify").replaceChildren(
-    btn(state === "on" ? "🔔 Notifications on" : state === "blocked" ? "🔕 Blocked in browser settings" : "🔕 Notifications off", async () => { await (state === "on" ? disablePush() : enablePush()); renderSettings(); }),
-    btn(soundOn ? "🔊 Sound on" : "🔇 Sound off", () => { soundOn = !soundOn; store.set("chatSound", soundOn ? "on" : "off"); ding(); renderSettings(); }),
-    btn("Test sound", () => { const was = soundOn; soundOn = true; ding(); soundOn = was; }),
-    iOS && !installed ? el("small", { textContent: "iPhone: tap Share, Add to Home Screen, then open the chat from the new icon to turn on notifications." }) : "");
-  const names = members.filter(x => admins.includes(x.uid)).map(x => x.name);
+    toggle("Notifications", pushHint, state === "on", async () => { await (state === "on" ? disablePush() : enablePush()); renderSettings(); }),
+    toggle("Sound", soundOn ? "On" : "Off", soundOn, () => { soundOn = !soundOn; store.set("chatSound", soundOn ? "on" : "off"); ding(); renderSettings(); },
+      btn("Test", () => { const was = soundOn; soundOn = true; ding(); soundOn = was; }, { className: "small" })));
+
+  const sorted = [...members].sort((a, b) => admins.includes(b.uid) - admins.includes(a.uid) || a.name.localeCompare(b.name));
+  const names = [...new Set(sorted.filter(x => admins.includes(x.uid)).map(x => x.name))];
+  $("memberSummary").textContent = adminError ? "Couldn't load admins"
+    : members.length + " · Admins: " + (names.join(", ") || "none yet");
   $("people").replaceChildren(
-    el("p", {}, el("b", { textContent: "Admins" }), el("br"), el("small", { textContent: (names.join(", ") || "None yet") + (isAdmin() ? " (you can pin messages)" : ". Only admins can pin messages.") })),
-    ...(isAdmin() ? members.filter(x => x.uid !== me).map(x => el("div", { className: "person-row" }, avatar(x.name, x.uid), el("span", { textContent: x.name }),
-      btn(admins.includes(x.uid) ? "Remove admin" : "Make admin", () => setAdmin(x, !admins.includes(x.uid))))) : []));
+    el("small", { textContent: adminError || "Only admins can pin messages and mark them solved." }),
+    ...sorted.map(x => {
+      const admin = admins.includes(x.uid), builtin = admin && BUILTIN_ADMINS.includes(x.name.trim().toLowerCase());
+      return el("div", { className: "person-row" }, avatar(x.name, x.uid),
+        el("span", { className: "who" }, x.name + (x.uid === me ? " (you)" : ""), admin && el("small", { textContent: builtin ? "Admin · built in" : "Admin" })),
+        isAdmin() && x.uid !== me && !builtin && btn(admin ? "Remove" : "Make admin", () => setAdmin(x, !admin), { className: "small", ariaLabel: (admin ? "Remove admin from " : "Make admin: ") + x.name }));
+    }));
 }
 
 
