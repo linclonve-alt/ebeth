@@ -91,7 +91,7 @@ async function refresh() {
   const [tp, mb, cs, ms, pins, last, adm, mentionRows, solvedRows] = await Promise.all([
     ok(from("topics").order("created_at")), ok(from("members")), ok(from("cursors")),
     t === SOLVED ? ok(from("messages").eq("solved", true).order("solved_at", { ascending: false }).limit(200))
-      : ok(live(from("messages").eq("topic", t)).order("created_at", { ascending: false }).limit(200)),
+      : ok(from("messages").eq("topic", t).order("created_at", { ascending: false }).limit(200)),
     t === SOLVED ? Promise.resolve([]) : ok(live(from("messages").eq("topic", t).eq("pinned", true)).order("created_at")),
     ok(live(from("messages")).order("created_at", { ascending: false }).limit(1)),
     from("room_admins"),
@@ -107,7 +107,7 @@ async function refresh() {
   if (paths.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(paths, 86400))) signed[s.path] = s.signedUrl;
   if (n !== seq) return;
   // Bell-counter updates ("ara timed in") are posted under an admin's uid; show them as plain status lines instead.
-  for (const m of [...ms, ...last]) if (m.system) m.uid = "system";
+  for (const m of [...ms, ...last]) if (m.system || (!m.image && window.BELL_LINE.test(m.body))) { m.system = true; m.uid = "system"; }
   topicNames = Object.fromEntries(tp.map(x => [x.id, x.name]));
   reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse();
   topicList = tp;
@@ -125,7 +125,7 @@ async function refresh() {
 // Messenger style: each person's "Seen" marker sits under the newest of my messages they have read,
 // and moves down as they read more. Returns Map(message id -> [names]).
 function seenMap(shown) {
-  const out = new Map(), mine = shown.filter(m => m.uid === me && !pending.has(m.id));
+  const out = new Map(), mine = shown.filter(m => m.uid === me && !m.solved && !pending.has(m.id));
   for (const c of cursors) {
     if (c.uid === me || c.topic !== topic || !c.seen_at) continue;
     const upTo = mine.findLast(m => Date.parse(m.created_at) <= Date.parse(c.seen_at));
@@ -223,6 +223,11 @@ function showReactors(m, anchor) {
   panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + "px";
 }
 const canReopen = () => isAdmin();
+async function openSolved(id) {
+  topic = SOLVED;
+  await refresh();
+  jumpTo(id);
+}
 // Only admins can mark a message solved, and must say why it happened and how it was solved.
 function setSolved(m, solved) {
   if (!solved) return finishSolved(m, false);
@@ -238,7 +243,9 @@ function setSolved(m, solved) {
 }
 async function finishSolved(m, solved, why, how) {
   await ok(db.rpc("set_solved", { p_id: m.id, p_solved: solved, p_why: why || null, p_how: how || null }));
-  msgs = msgs.filter(x => x.id !== m.id); render(); ping();
+  if (solved) m.solved = true; // stays in its topic as a "Moved" trace
+  else msgs = msgs.filter(x => x.id !== m.id);
+  render(); ping();
   toast(solved ? "Moved to Solved Cases" : "Reopened in its topic");
 }
 $("solveCancel").onclick = () => $("solveDlg").close();
@@ -260,7 +267,7 @@ function render() {
   const list = $("list"), bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80, top = list.scrollTop;
   const all = [...msgs, ...[...pending.values()].filter(p => p.topic === topic && !msgs.some(m => m.id === p.id))];
   const shown = all;
-  const lastMine = shown.findLast(m => m.uid === me);
+  const lastMine = shown.findLast(m => m.uid === me && !m.solved);
   const inSolved = topic === SOLVED;
   document.querySelector("#chat footer").hidden = inSolved;
   lockBar.hidden = !inSolved;
@@ -274,6 +281,19 @@ function render() {
       if (!sn) nodes.set(m.id, sn = { sig: "sys", row: el("div", { id: m.id, className: "sysmsg" }, el("small", { textContent: m.body + " · " + new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) })) });
       return [sn.row];
     }
+    if (m.solved && topic !== SOLVED) {
+      const at = new Date(m.created_at), gap = !prev || at - new Date(prev.created_at) > 900000;
+      const who = m.uid === me ? "your" : nameFor(m) + "'s";
+      prev = { ...m, uid: "moved" }; // the next message shows its sender's name again
+      const sig = JSON.stringify(["moved", who, gap]);
+      let node = nodes.get(m.id);
+      if (node?.sig !== sig) nodes.set(m.id, node = {
+        sig, time: gap && el("small", { className: "time", textContent: at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }),
+        row: el("div", { id: m.id, className: "moved" },
+          el("button", { type: "button", onclick: () => openSolved(m.id) }, "✅ Moved into Solved Cases", el("small", { textContent: who + " message · View" })))
+      });
+      return node.time ? [node.time, node.row] : [node.row];
+    }
     const mine = m.uid === me, at = new Date(m.created_at), who = members.find(x => x.uid === m.uid)?.name || m.name;
     const gap = !prev || at - new Date(prev.created_at) > 900000, first = gap || prev.uid !== m.uid;
     prev = m;
@@ -285,7 +305,7 @@ function render() {
       : sending ? "Sending…" : mine ? receipt(m, seers) + " · " + when : when;
     const mineR = reactions.filter(r => r.message_id === m.id);
     const original = m.reply_to && all.find(x => x.id === m.reply_to);
-    const quote = m.reply_to ? (original ? nameFor(original) + ": " + snippet(original) : "Original message unavailable") : "";
+    const quote = m.reply_to ? (original ? nameFor(original) + ": " + (original.solved && !inSolved ? "Moved into Solved Cases" : snippet(original)) : "Original message unavailable") : "";
     const sig = JSON.stringify([quote, m.body, m.pinned, who + admins.includes(m.uid), nameKey, mentionsMe(m), inSolved, hasSolved, isAdmin(), m.solved_why, m.solved_how, topicNames[m.topic], first, gap, showMeta, m.id === openId, info, mineR.map(r => r.emoji + r.uid), signed[m.image]]);
     let node = nodes.get(m.id);
     if (node?.sig !== sig) {
@@ -330,7 +350,7 @@ let marking = false;
 async function markRead(newest) {
   if (marking) return;
   marking = true;
-  try { await markReadNow(newest); } finally { marking = false; }
+  try { await markReadNow(newest); } finally { marking = false; window.refreshUnread?.(); }
 }
 async function markReadNow(newest) {
   const mine = members.find(x => x.uid === me);
@@ -378,7 +398,7 @@ $("text").onkeydown = e => {
     if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickMention(mItems[mIndex]); return; }
     if (e.key === "Escape") { mbox.hidden = true; return; }
   }
-  if (e.key === "Enter" && !e.isComposing) send();
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); } // no new line left behind in the box
 };
 $("pic").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : $("file").click();
 $("file").onchange = async () => {
@@ -417,6 +437,9 @@ document.onvisibilitychange = () => { if (!document.hidden) { clearUnread(); wak
 addEventListener("focus", clearUnread);
 $("settings").onclose = later;
 
+
+window.chatDb = db; // the top bar's unread counter shares this connection (see shell.js)
+addEventListener("unread", () => renderTopics());
 
 /* ---------- Sound, notifications and admins ---------- */
 // Public half of the Web Push key. The private half lives only in the Supabase function's secrets.
@@ -616,7 +639,8 @@ function renderTopics() {
     return el("button", {
       className: [x.id === topic && "on", unread && "mention", ringUntil[x.id] > now && "ring"].filter(Boolean).join(" "),
       onclick: () => { topic = x.id; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); }
-    }, el("span", { className: "av", textContent: "#" }), el("span", { textContent: x.name }), unread && el("span", { className: "at", textContent: "@" }));
+    }, el("span", { className: "av", textContent: "#" }), el("span", { textContent: x.name }), unread && el("span", { className: "at", textContent: "@" }),
+      window.unreadByTopic?.[x.id] && el("span", { className: "new", textContent: window.unreadByTopic[x.id] }));
   }));
   if (hasSolved) $("topics").append(el("button", { className: topic === SOLVED ? "on solved-topic" : "solved-topic", onclick: () => { topic = SOLVED; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); } },
     el("span", { className: "av", textContent: "✅" }), el("span", { textContent: "Solved Cases" }), solvedCount ? el("span", { className: "at count", textContent: solvedCount }) : ""));
@@ -757,6 +781,7 @@ try {
 } catch (e) {}
 myName = myName || "Member " + Math.floor(1000 + Math.random() * 9000);
 const nameInput = el("input", { value: myName, maxLength: 30, ariaLabel: "Your name", placeholder: "Your name" });
+nameInput.setAttribute("autocomplete", "off");
 $("online").before(el("h2", { textContent: "Your name (tap to change)" }), nameInput);
 renderProfile();
 nameInput.onchange = async () => {

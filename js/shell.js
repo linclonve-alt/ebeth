@@ -69,4 +69,86 @@
     document.documentElement.setAttribute("data-theme", next);
     try { localStorage.setItem("theme", next); } catch (e) {}
   });
+
+  /* ---------- unread group chat messages: red number on the chat icon ---------- */
+  var CHAT_URL = "https://xhkgmiulwqelefrcqmcl.supabase.co";
+  var CHAT_KEY = "sb_publishable_fgBaaQH4_Hh9kQ_0Aau8yg_7gMMlR8t";
+  var client, busy = false, again = false;
+
+  function chatClient() {
+    if (window.chatDb) return Promise.resolve(window.chatDb); // on the chat page
+    if (client) return Promise.resolve(client);
+    function make() { return (client = window.supabase.createClient(CHAT_URL, CHAT_KEY)); }
+    if (window.supabase) return Promise.resolve(make());
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js";
+      s.onload = function () { resolve(make()); };
+      s.onerror = function () { s.remove(); reject(new Error("offline")); };
+      document.head.appendChild(s);
+    });
+  }
+
+  window.getChatClient = chatClient; // the bell counter posts its status lines through this
+  // Bell counter lines, recognised by their wording in case the database has no "system" column.
+  var BELL_LINE = window.BELL_LINE = /^(?:🟢 .+ timed in|☕ .+ is on break|▶️ .+ is back from break|🔴 .+ timed out|🎯 .+ reached \d+ tasks|🎉 .+ reached the 600 task bonus)$/u;
+
+  function showUnread(byTopic) {
+    var total = Object.keys(byTopic).reduce(function (n, t) { return n + byTopic[t]; }, 0);
+    var link = document.querySelector('.nav-links a[href="chat.html"]');
+    var badge = link.querySelector(".nav-badge");
+    if (!badge) { badge = document.createElement("b"); badge.className = "nav-badge"; link.appendChild(badge); }
+    badge.textContent = total > 99 ? "99+" : total;
+    badge.hidden = !total;
+    link.setAttribute("aria-label", total ? "Group chat, " + total + " unread" : "Group chat");
+    window.unreadByTopic = byTopic;
+    window.dispatchEvent(new Event("unread"));
+  }
+
+  async function countUnread() {
+    var room = localStorage.getItem("chatRoom");
+    // Only for someone who has already joined the chat on this device; never signs anyone in.
+    if (!room || !localStorage.getItem("chatName") || !localStorage.getItem("sb-xhkgmiulwqelefrcqmcl-auth-token")) return;
+    var db = await chatClient();
+    var session = (await db.auth.getSession()).data.session;
+    if (!session) return;
+    var me = session.user.id;
+    var cursors = await db.from("cursors").select("topic,seen_at").eq("room", room).eq("uid", me);
+    if (cursors.error) return;
+    // Topics never opened on this device count from the first time the counter ran.
+    var since = localStorage.getItem("chatSince:" + room);
+    if (!since) localStorage.setItem("chatSince:" + room, (since = new Date().toISOString()));
+    var seen = {}, floor = since;
+    cursors.data.forEach(function (c) {
+      if (!c.seen_at) return;
+      seen[c.topic] = c.seen_at;
+      if (Date.parse(c.seen_at) < Date.parse(floor)) floor = c.seen_at;
+    });
+    function newer(columns) {
+      return db.from("messages").select(columns).eq("room", room).neq("uid", me).gt("created_at", floor)
+        .order("created_at", { ascending: false }).limit(200);
+    }
+    var res = await newer("topic,created_at,body,system,solved");
+    if (res.error) res = await newer("topic,created_at,body"); // database without the newer columns
+    if (res.error) return;
+    var byTopic = {};
+    res.data.forEach(function (m) {
+      if (m.system || BELL_LINE.test(m.body) || m.solved || Date.parse(m.created_at) <= Date.parse(seen[m.topic] || since)) return;
+      byTopic[m.topic] = (byTopic[m.topic] || 0) + 1;
+    });
+    showUnread(byTopic);
+  }
+
+  window.refreshUnread = async function () {
+    if (busy) { again = true; return; }
+    busy = true;
+    try { do { again = false; await countUnread(); } while (again); }
+    catch (e) {} // offline or storage blocked: leave the badge as it is
+    busy = false;
+  };
+  function tick() { if (!document.hidden) window.refreshUnread(); }
+  window.addEventListener("load", tick);
+  window.addEventListener("focus", tick);
+  document.addEventListener("visibilitychange", tick);
+  setInterval(tick, 30000);
 })();

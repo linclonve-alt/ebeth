@@ -45,7 +45,7 @@ header b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
 @media(hover:hover){.msg:hover .acts{display:flex;gap:4px;margin:2px 0}}
 .acts button{font-size:12px;padding:3px 10px}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px}
-#text{flex:1}
+#text{flex:1;min-width:0;border:0;background:var(--soft);color:var(--ink);border-radius:20px;padding:8px 14px;font:inherit;font-size:16px;line-height:1.4;resize:none;field-sizing:content;max-height:110px}
 #pic,#emo{background:none;padding:6px;font-size:20px}
 #send{background:var(--blue);color:var(--accent-ink);font-weight:600}
 #tag{max-width:96px;padding:8px}
@@ -182,6 +182,12 @@ dialog textarea{border:0;background:var(--soft);color:var(--ink);border-radius:1
 .solve-note b{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:#31a24c}
 .solve-note p{margin:2px 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .solve-note p:last-child{margin-bottom:0}
+
+/* v11: trace left by a solved message, unread count per topic */
+#chat .moved{align-self:center;margin:6px 0}
+#chat .moved button{display:flex;flex-direction:column;align-items:center;background:none;border:1px dashed var(--line);color:var(--mute);font-size:13px;cursor:pointer}
+#chat #topics .new{margin-left:auto;background:#d93025;color:#fff;border-radius:10px;font-size:12px;font-weight:700;padding:1px 7px}
+#topics .at+.new{margin-left:0!important}
 
 /* v10: status lines from the bell counter */
 #chat .sysmsg{align-self:center;margin:6px 0;padding:3px 12px;border-radius:12px;background:var(--soft);text-align:center;max-width:90%}
