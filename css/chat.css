@@ -89,3 +89,19 @@ body.chat #chat main{display:flex}
 @keyframes pop{from{opacity:0;transform:scale(.85)}}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}}
 @keyframes fade{from{opacity:0}}
+
+/* v9: replies and hover icons */
+#chat .line{display:flex;align-items:center;gap:4px;max-width:100%}
+#chat .line>.content{min-width:0;align-items:flex-start}
+#chat .tools{display:flex;flex:none;visibility:hidden}
+#chat .msg:hover .tools,#chat .tools:focus-within{visibility:visible}
+#chat .tools button{width:30px;height:30px;padding:0;border-radius:50%;background:none}
+#chat .tools button:hover{background:var(--field)}
+@media(hover:none){#chat .tools{display:none}}
+#chat .quote{font-size:12px;color:var(--mute);max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-left:3px solid var(--blue);border-radius:8px;padding:5px 10px;margin-bottom:2px}
+#chat .msg.flash .content{animation:flash 1.2s}
+@keyframes flash{30%{transform:scale(1.06);filter:brightness(1.3)}}
+.reply-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid var(--line);animation:rise .2s}
+.reply-bar div{flex:1;min-width:0}
+.reply-bar small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mute)}
+.reply-bar button{border:0;background:none;cursor:pointer;color:var(--ink)}
