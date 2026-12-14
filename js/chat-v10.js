@@ -1,0 +1,750 @@
+const db = supabase.createClient("https://xhkgmiulwqelefrcqmcl.supabase.co", "sb_publishable_fgBaaQH4_Hh9kQ_0Aau8yg_7gMMlR8t");
+const $ = id => document.getElementById(id);
+const url = new URL(location.href);
+// Use the invite link's room, else the last room opened on this device, else a new one.
+let room = url.searchParams.get("room");
+try { room = room || localStorage.getItem("chatRoom"); } catch (e) {}
+room = room || crypto.randomUUID();
+try { localStorage.setItem("chatRoom", room); } catch (e) {}
+url.searchParams.set("room", room); history.replaceState(null, "", url);
+let topicNames = {};
+let me, myName, topic = url.searchParams.get("topic") || room, members = [], msgs = [], cursors = [], seq = 0, timer, channel;
+const SOLVED = "solved"; // built-in topic: a view of every message marked as solved
+let hasSolved = false, hasAvatar = false, solvedCount = 0, people = [];
+function renderOnline() {
+  $("online").replaceChildren(...people.map(p => el("div", { className: "person" }, avatar(p.name, p.uid), el("small", { textContent: p.name }))));
+}
+let admins = [], connected = false, reconnectTimer, retry = 0;
+const signed = {};
+const isAdmin = () => admins.includes(me);
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.filter(Boolean));
+  return e;
+}
+function toast(t) { $("toast").textContent = t; $("toast").hidden = false; setTimeout(() => $("toast").hidden = true, 5000); }
+async function ok(query) { const r = await query; if (r.error) { toast(r.error.message); throw r.error; } return r.data; }
+
+
+async function start() {
+  step = "checking for a saved sign-in";
+  let { data: { session } } = await db.auth.getSession();
+  step = "signing in";
+  if (!session) session = (await ok(db.auth.signInAnonymously())).session;
+  step = "joining the room";
+  me = session.user.id;
+  joinError = "";
+  await ok(db.from("members").upsert({ room, uid: me, name: myName }, { onConflict: "room,uid" }));
+  await ok(db.from("topics").upsert({ id: room, room, name: "General" }, { onConflict: "id", ignoreDuplicates: true }));
+  await db.realtime.setAuth(session.access_token);
+  // Anonymous sessions refresh their token about once an hour. Hand every new token to realtime,
+  // otherwise the socket keeps running but silently stops delivering events (stale "Seen").
+  db.auth.onAuthStateChange((_event, s) => { if (s) db.realtime.setAuth(s.access_token); });
+  hasSolved = !(await db.from("messages").select("solved,solved_why").limit(1)).error;
+  hasAvatar = !(await db.from("members").select("avatar").limit(1)).error;
+  connect();
+  refresh();
+  setupNotifications();
+}
+// (Re)build the realtime channel. Phones drop the socket when the screen sleeps, so this can run many times.
+function connect() {
+  clearTimeout(reconnectTimer);
+  if (channel) { db.removeChannel(channel); channel = null; }
+  connected = false;
+  const f = { schema: "public", filter: "room=eq." + room };
+  const ch = channel = db.channel("room:" + room + ":" + Date.now(), { config: { presence: { key: me } } });
+  for (const table of ["messages", "topics", "members", "cursors"])
+    for (const event of ["INSERT", "UPDATE"]) ch.on("postgres_changes", { ...f, table, event }, later);
+  ch.on("postgres_changes", { schema: "public", table: "messages", event: "DELETE" }, later)
+    .on("broadcast", { event: "changed" }, later)
+    .on("presence", { event: "sync" }, () => {
+      people = Object.values(ch.presenceState()).map(p => p[0]);
+      $("count").textContent = people.length;
+      renderOnline();
+      $("sub").textContent = people.length + " online";
+    })
+    .subscribe(status => {
+      if (ch !== channel) return;
+      if (status === "SUBSCRIBED") { connected = true; retry = 0; ch.track({ name: myName, uid: me }); later(); return; }
+      // CHANNEL_ERROR, TIMED_OUT or CLOSED: rebuild the channel and catch up on what we missed.
+      connected = false;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 15000));
+    });
+}
+// Tell everyone else in the room to reload, without waiting on database events.
+function ping() { if (connected) channel?.send({ type: "broadcast", event: "changed", payload: {} }); later(); }
+// Backup refresh: fast while the socket is down, slow when realtime is working.
+(function poll() { if (me && !document.hidden) later(); setTimeout(poll, connected ? 15000 : 5000); })();
+function later() { clearTimeout(timer); timer = setTimeout(() => refresh().catch(() => {}), 200); }
+// Coming back to the app (unlock, tab switch, wifi back) must reconnect and re-read right away.
+function wake() { if (!me) return; if (!connected) connect(); later(); }
+addEventListener("focus", wake); addEventListener("pageshow", wake); addEventListener("online", wake);
+
+async function refresh() {
+  const n = ++seq, t = topic;
+  const from = table => db.from(table).select("*").eq("room", room);
+  // Solved messages leave their topic and live in "Solved Cases" (skipped if the solved SQL hasn't been run yet).
+  const live = q => hasSolved ? q.eq("solved", false) : q;
+  const [tp, mb, cs, ms, pins, last, adm, mentionRows, solvedRows] = await Promise.all([
+    ok(from("topics").order("created_at")), ok(from("members")), ok(from("cursors")),
+    t === SOLVED ? ok(from("messages").eq("solved", true).order("solved_at", { ascending: false }).limit(200))
+      : ok(live(from("messages").eq("topic", t)).order("created_at", { ascending: false }).limit(200)),
+    t === SOLVED ? Promise.resolve([]) : ok(live(from("messages").eq("topic", t).eq("pinned", true)).order("created_at")),
+    ok(live(from("messages")).order("created_at", { ascending: false }).limit(1)),
+    from("room_admins"),
+    live(db.from("messages").select("id,topic,uid,name,body,created_at").eq("room", room).neq("uid", me).ilike("body", "%@%")).order("created_at", { ascending: false }).limit(50),
+    hasSolved ? db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("solved", true) : Promise.resolve({})]);
+  solvedCount = solvedRows.count || 0;
+  // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
+  admins = (adm.data || []).map(a => a.uid);
+  mentionList = (mentionRows.data || []).filter(mentionsMe);
+  const rx = await db.from("reactions").select("*").eq("room", room);
+  const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
+  if (paths.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(paths, 86400))) signed[s.path] = s.signedUrl;
+  if (n !== seq) return;
+  topicNames = Object.fromEntries(tp.map(x => [x.id, x.name]));
+  reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse();
+  topicList = tp;
+  $("title").textContent = topic === SOLVED ? "✅ Solved Cases" : "# " + (tp.find(x => x.id === topic)?.name || "General");
+  $("pins").replaceChildren(...pins.map(p => el("div", { textContent: "📌 " + p.name + ": " + (p.body || "Photo"), onclick: () => $(p.id)?.scrollIntoView({ block: "center" }) })));
+  render();
+  renderOnline(); renderProfile();
+  alertMentions(mentionList);
+  alertNew(last[0]);
+  updateOpened();
+  renderTopics();
+  markRead(last[0]);
+}
+
+// Messenger style: each person's "Seen" marker sits under the newest of my messages they have read,
+// and moves down as they read more. Returns Map(message id -> [names]).
+function seenMap(shown) {
+  const out = new Map(), mine = shown.filter(m => m.uid === me && !pending.has(m.id));
+  for (const c of cursors) {
+    if (c.uid === me || c.topic !== topic || !c.seen_at) continue;
+    const upTo = mine.findLast(m => Date.parse(m.created_at) <= Date.parse(c.seen_at));
+    if (!upTo) continue;
+    const who = members.find(x => x.uid === c.uid)?.name || "Someone";
+    out.set(upTo.id, [...(out.get(upTo.id) || []), who]);
+  }
+  return out;
+}
+function receipt(m, seen) {
+  if (seen?.length) return "✓✓ Seen by " + (seen.length > 3 ? seen.slice(0, 2).join(", ") + " and " + (seen.length - 2) + " others" : seen.join(", "));
+  const after = v => v && Date.parse(v) >= Date.parse(m.created_at);
+  const got = members.filter(x => x.uid !== me && after(x.delivered_at)).map(x => x.name);
+  return got.length ? "✓✓ Delivered to " + got.join(", ") : "✓ Sent";
+}
+
+let openId, reactions = [], held = false;
+const pending = new Map(), nodes = new Map();
+const FACES = [["👍", "Like"], ["😂", "Laugh"], ["😢", "Sad"], ["😡", "Angry"], ["❤️", "Heart"]];
+function avatar(n, uid) {
+  const a = el("span", { className: "av", textContent: [...(n || "?")][0].toUpperCase() });
+  a.style.background = `hsl(${[...(n || "?")].reduce((h, c) => h + c.codePointAt(0) * 37, 0) % 360} 55% 45%)`;
+  const path = members.find(x => uid ? x.uid === uid : x.name === n)?.avatar;
+  if (path && signed[path]) { a.textContent = ""; a.style.background = `center / cover no-repeat url("${signed[path]}")`; }
+  return a;
+}
+const panel = el("div", { className: "react-panel", hidden: true });
+const viewer = el("div", { className: "viewer", hidden: true }, el("img", { alt: "Photo" }), el("button", { textContent: "✕", ariaLabel: "Close photo" }));
+document.body.append(panel, viewer);
+viewer.onclick = e => { if (e.target.tagName !== "IMG") viewer.hidden = true; };
+document.addEventListener("keydown", e => { if (e.key === "Escape") viewer.hidden = panel.hidden = true; });
+document.addEventListener("pointerdown", e => { held = false; if (!panel.contains(e.target)) panel.hidden = true; });
+$("list").addEventListener("scroll", () => panel.hidden = true);
+
+async function react(m, emoji) {
+  const old = reactions.find(r => r.message_id === m.id && r.uid === me);
+  reactions = reactions.filter(r => r !== old);
+  const remove = old?.emoji === emoji;
+  if (!remove) reactions.push({ message_id: m.id, uid: me, emoji });
+  render();
+  try {
+    await ok(remove ? db.from("reactions").delete().eq("message_id", m.id).eq("uid", me)
+      : db.from("reactions").upsert({ message_id: m.id, room, uid: me, emoji }, { onConflict: "message_id,uid" }));
+  } finally { ping(); }
+}
+let replying = null;
+const lockBar = el("div", { className: "lock-bar", hidden: true, textContent: "🔒 Solved Cases is read-only. A message only appears here when someone marks it as solved." });
+document.querySelector("#chat footer").before(lockBar);
+const replyBar = el("div", { className: "reply-bar", hidden: true });
+document.querySelector("#chat footer").before(replyBar);
+const nameFor = m => members.find(x => x.uid === m.uid)?.name || m.name;
+const snippet = m => (m.body || "📷 Photo").slice(0, 80);
+function startReply(m) {
+  replying = m;
+  replyBar.replaceChildren(el("div", {}, el("b", { textContent: "Replying to " + (m.uid === me ? "yourself" : nameFor(m)) }), el("small", { textContent: snippet(m) })),
+    el("button", { textContent: "✕", ariaLabel: "Cancel reply", onclick: cancelReply }));
+  replyBar.hidden = false;
+  $("text").focus();
+}
+function cancelReply() { replying = null; replyBar.hidden = true; }
+function jumpTo(id) {
+  const row = $(id);
+  if (!row) return;
+  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  row.classList.add("flash");
+  setTimeout(() => row.classList.remove("flash"), 1200);
+}
+function showPanel(m, bubble) {
+  const item = (text, label, fn) => el("button", { textContent: text, title: label, ariaLabel: label, onclick: () => { panel.hidden = true; fn(); } });
+  panel.replaceChildren(
+    el("div", {}, ...FACES.map(([e, label]) => item(e, label, () => react(m, e)))),
+    el("div", { className: "more" },
+      topic !== SOLVED && item("↩ Reply", "Reply", () => startReply(m)),
+      topic !== SOLVED && isAdmin() && item(m.pinned ? "Unpin" : "📌 Pin", "Pin", async () => { await ok(db.from("messages").update({ pinned: !m.pinned }).eq("id", m.id)); ping(); }),
+      hasSolved && isAdmin() && topic !== SOLVED && !pending.has(m.id) && item("✅ Mark as solved", "Mark as solved", () => setSolved(m, true)),
+      topic === SOLVED && isAdmin() && item("↺ Reopen", "Reopen", () => setSolved(m, false)),
+      m.uid === me && item("Unsend for everyone", "Unsend", () => unsend(m))));
+  panel.hidden = false;
+  const r = bubble.getBoundingClientRect();
+  panel.style.top = Math.max(8, r.top - panel.offsetHeight - 6) + "px";
+  panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + "px";
+  navigator.vibrate?.(15);
+}
+// Tap the reaction count to see who reacted. (A hover tooltip never worked on phones, tablets or Macs.)
+function showReactors(m, anchor) {
+  const list = reactions.filter(r => r.message_id === m.id);
+  const rows = FACES.map(([e, label]) => [e, label, list.filter(r => r.emoji === e)]).filter(x => x[2].length);
+  panel.replaceChildren(el("div", { className: "reactors" },
+    el("b", { textContent: "Reactions · " + list.length }),
+    ...rows.flatMap(([e, label, rs]) => rs.map(r => el("div", { className: "reactor" }, avatar(members.find(x => x.uid === r.uid)?.name || "?", r.uid),
+      el("span", { textContent: (r.uid === me ? "You" : members.find(x => x.uid === r.uid)?.name || "Someone") }), el("span", { className: "em", textContent: e, title: label }))))));
+  panel.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  panel.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - panel.offsetHeight - 8)) + "px";
+  panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + "px";
+}
+const canReopen = () => isAdmin();
+// Only admins can mark a message solved, and must say why it happened and how it was solved.
+function setSolved(m, solved) {
+  if (!solved) return finishSolved(m, false);
+  $("whyText").value = $("howText").value = "";
+  $("solvePreview").textContent = (m.body || "📷 Photo").slice(0, 120);
+  $("solveDlg").showModal();
+  $("solveGo").onclick = async () => {
+    const why = $("whyText").value.trim(), how = $("howText").value.trim();
+    if (!why || !how) return toast("Please fill in both: why it happened and how it was solved.");
+    $("solveDlg").close();
+    await finishSolved(m, true, why, how);
+  };
+}
+async function finishSolved(m, solved, why, how) {
+  await ok(db.rpc("set_solved", { p_id: m.id, p_solved: solved, p_why: why || null, p_how: how || null }));
+  msgs = msgs.filter(x => x.id !== m.id); render(); ping();
+  toast(solved ? "Moved to Solved Cases" : "Reopened in its topic");
+}
+$("solveCancel").onclick = () => $("solveDlg").close();
+// Press and hold on phones. Desktop uses the hover icons.
+function holdable(target, m) {
+  let t, x, y;
+  const show = () => { held = true; showPanel(m, target); };
+  const stop = () => clearTimeout(t);
+  let kind = "mouse";
+  target.oncontextmenu = e => { if (kind !== "mouse") e.preventDefault(); };
+  target.onpointerdown = e => { kind = e.pointerType; x = e.clientX; y = e.clientY; if (e.pointerType !== "mouse") t = setTimeout(show, 450); };
+  target.onpointermove = e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); };
+  target.onpointerup = target.onpointercancel = target.onpointerleave = stop;
+  return target;
+}
+
+function render() {
+  if (replying && replying.topic !== topic) cancelReply();
+  const list = $("list"), bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80, top = list.scrollTop;
+  const all = [...msgs, ...[...pending.values()].filter(p => p.topic === topic && !msgs.some(m => m.id === p.id))];
+  const shown = all;
+  const lastMine = shown.findLast(m => m.uid === me);
+  const inSolved = topic === SOLVED;
+  document.querySelector("#chat footer").hidden = inSolved;
+  lockBar.hidden = !inSolved;
+  const seenBy = seenMap(shown), nameKey = members.map(x => x.name + (signed[x.avatar] ? "#" : "")).join("|");
+  const stick = () => { if (bottom) list.scrollTop = list.scrollHeight; };
+  let prev;
+  const rows = shown.flatMap(m => {
+    const mine = m.uid === me, at = new Date(m.created_at), who = members.find(x => x.uid === m.uid)?.name || m.name;
+    const gap = !prev || at - new Date(prev.created_at) > 900000, first = gap || prev.uid !== m.uid;
+    prev = m;
+    const when = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const sending = pending.has(m.id) && !msgs.some(x => x.id === m.id);
+    const seers = seenBy.get(m.id), showMeta = inSolved || m === lastMine || !!seers;
+    const solvedBy = inSolved ? (members.find(x => x.uid === m.solved_by)?.name || "someone") : "";
+    const info = inSolved ? "✅ Solved by " + solvedBy + " · " + new Date(m.solved_at || m.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+      : sending ? "Sending…" : mine ? receipt(m, seers) + " · " + when : when;
+    const mineR = reactions.filter(r => r.message_id === m.id);
+    const original = m.reply_to && all.find(x => x.id === m.reply_to);
+    const quote = m.reply_to ? (original ? nameFor(original) + ": " + snippet(original) : "Original message unavailable") : "";
+    const sig = JSON.stringify([quote, m.body, m.pinned, who + admins.includes(m.uid), nameKey, mentionsMe(m), inSolved, hasSolved, isAdmin(), m.solved_why, m.solved_how, topicNames[m.topic], first, gap, showMeta, m.id === openId, info, mineR.map(r => r.emoji + r.uid), signed[m.image]]);
+    let node = nodes.get(m.id);
+    if (node?.sig !== sig) {
+      const content = holdable(el("div", { className: "content" },
+        m.image && el("img", { className: "photo", src: signed[m.image], alt: "Shared photo", draggable: false, onload: stick, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
+        m.body && el("div", { className: "bubble" }, ...richText(m.body))), m);
+      const tool = (icon, label, fn) => el("button", { textContent: icon, title: label, ariaLabel: label, onclick: e => { e.stopPropagation(); fn(); } });
+      const line = el("div", { className: "line" }, content,
+        !sending && el("div", { className: "tools" }, tool("😊", "React", () => showPanel(m, content)),
+          !inSolved && tool("↩", "Reply", () => startReply(m)),
+          !inSolved && hasSolved && isAdmin() && tool("✅", "Mark as solved", () => setSolved(m, true)),
+          inSolved && isAdmin() && tool("↺", "Reopen", () => setSolved(m, false))));
+      const faces = [...new Set(mineR.map(r => r.emoji))].join("");
+      const row = el("div", { id: m.id, className: ["msg", mine && "me", first && "first", showMeta && "last", mentionsMe(m) && "mentioned", m.id === openId && "open", sending && "sending", !node && "enter"].filter(Boolean).join(" "),
+        onclick: () => { if (held) return; openId = openId === m.id ? null : m.id; render(); },
+        onanimationend: e => e.currentTarget.classList.remove("enter") },
+        first && !mine ? avatar(who, m.uid) : el("span", { className: "gap" }),
+        el("div", { className: "col" },
+          first && !mine && el("small", { textContent: who + (admins.includes(m.uid) ? " · admin" : "") }),
+          inSolved && el("span", { className: "tag solved", textContent: "✅ From # " + (topicNames[m.topic] || "General") }),
+          m.pinned && !inSolved && el("span", { className: "tag", textContent: "📌 Pinned" }),
+          quote && el("button", { className: "quote", textContent: "↩ " + quote, onclick: e => { e.stopPropagation(); jumpTo(m.reply_to); } }),
+          line,
+          inSolved && (m.solved_why || m.solved_how) && el("div", { className: "solve-note" },
+            el("b", { textContent: "Why" }), el("p", { textContent: m.solved_why || "—" }),
+            el("b", { textContent: "How it was solved" }), el("p", { textContent: m.solved_how || "—" })),
+          faces && el("button", { className: "reacts", textContent: faces + " " + mineR.length, title: "See who reacted", onclick: e => { e.stopPropagation(); showReactors(m, e.currentTarget); } }),
+          el("small", { className: "meta", textContent: info })));
+      node = { sig, row, time: gap && el("small", { className: "time", textContent: when }) };
+      nodes.set(m.id, node);
+    }
+    return node.time ? [node.time, node.row] : [node.row];
+  });
+  if (!rows.length) rows.push(el("small", { className: "time", textContent: inSolved ? "Nothing solved yet. Mark a message as solved and it will show up here." : "No messages here yet. Post the first clue." }));
+  // Only touch what changed, so photos and scrolling don't flicker.
+  rows.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null); });
+  while (list.children.length > rows.length) list.lastChild.remove();
+  list.scrollTop = bottom ? list.scrollHeight : top;
+}
+
+let marking = false;
+async function markRead(newest) {
+  if (marking) return;
+  marking = true;
+  try { await markReadNow(newest); } finally { marking = false; }
+}
+async function markReadNow(newest) {
+  const mine = members.find(x => x.uid === me);
+  if (newest && !(Date.parse(mine?.delivered_at) >= Date.parse(newest.created_at)))
+    await ok(db.from("members").upsert({ room, uid: me, name: myName, delivered_at: newest.created_at }, { onConflict: "room,uid" })), ping();
+  const latest = msgs.at(-1), cur = cursors.find(c => c.uid === me && c.topic === topic);
+  if (latest && latest.topic === topic && !document.hidden && $("list").offsetParent && !$("settings").open && !(Date.parse(cur?.seen_at) >= Date.parse(latest.created_at)))
+    await ok(db.from("cursors").upsert({ room, topic, uid: me, seen_at: latest.created_at }, { onConflict: "topic,uid" })), ping();
+}
+
+let joinError = "", step = "starting";
+async function post(extra, work) {
+  if (topic === SOLVED) { toast("Solved Cases is read-only."); throw new Error("locked"); }
+  if (!me) { const why = joinError || "Still signing in. Try again in a moment."; toast(why); throw new Error(why); }
+  const row = { id: crypto.randomUUID(), room, topic, name: myName, ...(replying && { reply_to: replying.id }), ...extra };
+  const answered = replying;
+  cancelReply();
+  pending.set(row.id, { ...row, uid: me, created_at: new Date().toISOString() });
+  render(); $("list").scrollTop = $("list").scrollHeight;
+  try {
+    if (work) await work();
+    await ok(db.from("messages").insert(row));
+  } catch (e) { pending.delete(row.id); nodes.delete(row.id); if (answered) startReply(answered); render(); throw e; }
+  ping();
+}
+async function send() {
+  const body = $("text").value.trim();
+  if (!body) return;
+  $("text").value = "";
+  mbox.hidden = true;
+  try { await post({ body }); } catch { $("text").value = body; }
+}
+async function unsend(m) {
+  if (!confirm("Delete this for everyone?")) return;
+  if (m.image) await ok(db.storage.from("chat").remove([m.image]));
+  await ok(db.from("messages").delete().eq("id", m.id));
+  pending.delete(m.id); msgs = msgs.filter(x => x.id !== m.id); render(); ping();
+}
+
+$("send").onclick = send;
+$("back").onclick = () => document.body.classList.remove("chat");
+$("text").onkeydown = e => {
+  if (!mbox.hidden && !e.isComposing) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); mIndex = (mIndex + (e.key === "ArrowDown" ? 1 : mItems.length - 1)) % mItems.length; updateMention(); return; }
+    if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickMention(mItems[mIndex]); return; }
+    if (e.key === "Escape") { mbox.hidden = true; return; }
+  }
+  if (e.key === "Enter" && !e.isComposing) send();
+};
+$("pic").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : $("file").click();
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  $("file").value = "";
+  if (!file) return;
+  if (file.size > 10e6) return toast("Choose a photo under 10 MB.");
+  const path = `${room}/${me}/${crypto.randomUUID()}.${file.name.split(".").pop()}`;
+  signed[path] = URL.createObjectURL(file);
+  const body = $("text").value.trim() || null;
+  $("text").value = "";
+  try { await post({ image: path, body }, () => ok(db.storage.from("chat").upload(path, file))); }
+  catch { $("text").value = body || ""; }
+};
+$("newTopic").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("topicName").value.trim();
+  if (!name) return;
+  const row = await ok(db.from("topics").insert({ room, name }).select().single());
+  topic = row.id; $("topicName").value = ""; refresh(); ping();
+};
+$("copy").onclick = () => navigator.clipboard.writeText(location.href).then(() => toast("Room link copied"), () => toast(location.href));
+$("gear").onclick = async () => {
+  renderSettings();
+  $("settings").showModal();
+  const u = await ok(db.rpc("usage_stats"));
+  const bar = (label, used, max, text) => el("p", {}, `${label}: ${text}`, el("progress", { value: used, max }));
+  const mb = b => (b / 1048576).toFixed(1) + " MB";
+  $("usage").replaceChildren(
+    bar("Database", u.db, 500 * 1048576, mb(u.db) + " of 500 MB"),
+    bar("Photo storage", u.files, 1073741824, mb(u.files) + " of 1 GB"),
+    bar("Realtime connections (this room)", +$("count").textContent, 200, $("count").textContent + " of 200"),
+    el("small", { textContent: u.messages + " chat messages stored" }));
+};
+document.onvisibilitychange = () => { if (!document.hidden) { clearUnread(); wake(); } };
+addEventListener("focus", clearUnread);
+$("settings").onclose = later;
+
+
+/* ---------- Sound, notifications and admins ---------- */
+// Public half of the Web Push key. The private half lives only in the Supabase function's secrets.
+const VAPID_PUBLIC = "BHfVnLkfMewwrPy4j7ogoLrkda9Sv0OEPKM5aeJu4S7fJ4KT7mGWQsd4Amj973z9xZIbLK1JuCISAigoWMjLkHM";
+const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+const pushSupported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const iOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+const baseTitle = document.title;
+let soundOn = store.get("chatSound") !== "off", audio, unread = 0, lastAlertAt = null, swReg;
+
+function unlockAudio() {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+  } catch (e) {}
+}
+for (const ev of ["pointerdown", "keydown", "touchend"]) addEventListener(ev, unlockAudio, { passive: true });
+function tones(list) {
+  if (!soundOn) return;
+  unlockAudio();
+  if (!audio || audio.state !== "running") return;
+  const t = audio.currentTime;
+  for (const [freq, delay] of list) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = "sine"; o.frequency.value = freq;
+    g.gain.setValueAtTime(.0001, t + delay);
+    g.gain.exponentialRampToValueAtTime(.3, t + delay + .02);
+    g.gain.exponentialRampToValueAtTime(.0001, t + delay + .4);
+    o.connect(g).connect(audio.destination);
+    o.start(t + delay); o.stop(t + delay + .45);
+  }
+}
+// Made in code, so there are no sound files to load.
+const ding = () => tones([[880, 0], [1320, .13]]);
+const chime = () => tones([[1047, 0], [1319, .12], [1568, .24], [1319, .55], [1568, .67]]); // longer, for @mentions
+function badge() {
+  document.title = (unread ? "(" + unread + ") " : "") + baseTitle;
+  try { unread ? navigator.setAppBadge?.(unread) : navigator.clearAppBadge?.(); } catch (e) {}
+}
+function clearUnread() {
+  if (!unread) return;
+  unread = 0; badge();
+  swReg?.getNotifications().then(list => list.forEach(n => n.close())).catch(() => {});
+}
+// Called with the newest message in the room (any topic) after every refresh.
+function alertNew(m) {
+  if (!m) { if (lastAlertAt === null) lastAlertAt = 0; return; }
+  const at = Date.parse(m.created_at);
+  if (lastAlertAt === null) { lastAlertAt = at; return; } // first load: stay quiet about old messages
+  if (at <= lastAlertAt) return;                           // also ignores the "newest" changing after an unsend
+  lastAlertAt = at;
+  if (m.uid === me || mentionsMe(m)) return; // mentions get their own, louder alert
+  ding();
+  if (document.hasFocus() && !document.hidden) return;
+  unread++; badge();
+  // Show it from here too, with the same tag the server push uses, so the two collapse into one.
+  if (swReg && Notification.permission === "granted" && store.get("chatPush") === "on")
+    swReg.showNotification((m.name || "Someone") + (m.topic !== room && topicNames[m.topic] ? " · # " + topicNames[m.topic] : ""), {
+      body: (m.body || "📷 Photo").slice(0, 140), tag: "m-" + m.id, icon: "apple-touch-icon.png", badge: "favicon-32.png",
+      data: { room, topic: m.topic }
+    }).catch(() => {});
+}
+
+function b64(s) {
+  const raw = atob((s + "=".repeat((4 - s.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+function pushState() {
+  if (!pushSupported) return "unsupported";
+  if (Notification.permission === "denied") return "blocked";
+  return Notification.permission === "granted" && store.get("chatPush") === "on" ? "on" : "off";
+}
+async function savePush(reg) {
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(VAPID_PUBLIC) });
+  const j = sub.toJSON();
+  await ok(db.from("push_subscriptions").upsert({ room, uid: me, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, name: myName }, { onConflict: "room,endpoint" }));
+}
+async function enablePush() {
+  if (!pushSupported || (iOS && !installed)) {
+    toast(iOS && !installed ? "On iPhone: tap Share, then Add to Home Screen, and open the chat from there to turn on notifications." : "This browser can't show push notifications.");
+    return;
+  }
+  unlockAudio();
+  if (await Notification.requestPermission() !== "granted") { toast("Notifications are blocked. Allow them in this site's browser settings."); return updateBell(); }
+  try {
+    await savePush(swReg || await navigator.serviceWorker.ready);
+    store.set("chatPush", "on");
+    toast("Notifications are on");
+  } catch (e) { toast("Couldn't turn on notifications: " + (e.message || e)); }
+  updateBell();
+}
+async function disablePush() {
+  store.set("chatPush", "off");
+  try {
+    const sub = await (swReg || await navigator.serviceWorker.ready).pushManager.getSubscription();
+    if (sub) await db.from("push_subscriptions").delete().eq("room", room).eq("endpoint", sub.endpoint);
+  } catch (e) {}
+  updateBell();
+}
+function updateBell() {
+  const state = pushState();
+  $("bell").classList.toggle("on", state === "on");
+  $("bell").title = $("bell").ariaLabel = state === "on" ? "Notifications on (tap to turn off)" : "Turn on notifications";
+}
+$("bell").onclick = async () => { await (pushState() === "on" ? disablePush() : enablePush()); };
+
+async function setupNotifications() {
+  updateBell();
+  if ("serviceWorker" in navigator) {
+    try { swReg = await navigator.serviceWorker.register("sw.js"); } catch (e) {}
+    navigator.serviceWorker.addEventListener("message", e => {
+      if (e.data?.type !== "open-topic") return;
+      topic = e.data.topic; document.body.classList.add("chat"); refresh();
+    });
+  }
+  // Keep this device's subscription fresh (browsers rotate them) without asking again.
+  if (pushState() === "on" && swReg) { try { await savePush(await navigator.serviceWorker.ready); } catch (e) {} }
+  else if (pushState() === "off" && store.get("chatPush") === null && !(iOS && !installed)) setTimeout(() => toast("Tap the bell to get notifications with sound"), 2500);
+  updateBell();
+}
+
+async function setAdmin(x, make) {
+  await ok(db.rpc("set_room_admin", { p_room: room, p_uid: x.uid, p_admin: make }));
+  ping(); await refresh(); renderSettings();
+}
+function renderSettings() {
+  const state = pushState();
+  const btn = (text, fn) => el("button", { type: "button", textContent: text, onclick: fn });
+  $("notify").replaceChildren(
+    btn(state === "on" ? "🔔 Notifications on" : state === "blocked" ? "🔕 Blocked in browser settings" : "🔕 Notifications off", async () => { await (state === "on" ? disablePush() : enablePush()); renderSettings(); }),
+    btn(soundOn ? "🔊 Sound on" : "🔇 Sound off", () => { soundOn = !soundOn; store.set("chatSound", soundOn ? "on" : "off"); ding(); renderSettings(); }),
+    btn("Test sound", () => { const was = soundOn; soundOn = true; ding(); soundOn = was; }),
+    iOS && !installed ? el("small", { textContent: "iPhone: tap Share, Add to Home Screen, then open the chat from the new icon to turn on notifications." }) : "");
+  const names = members.filter(x => admins.includes(x.uid)).map(x => x.name);
+  $("people").replaceChildren(
+    el("p", {}, el("b", { textContent: "Admins" }), el("br"), el("small", { textContent: (names.join(", ") || "None yet") + (isAdmin() ? " (you can pin messages)" : ". Only admins can pin messages.") })),
+    ...(isAdmin() ? members.filter(x => x.uid !== me).map(x => el("div", { className: "person-row" }, avatar(x.name, x.uid), el("span", { textContent: x.name }),
+      btn(admins.includes(x.uid) ? "Remove admin" : "Make admin", () => setAdmin(x, !admins.includes(x.uid))))) : []));
+}
+
+
+/* ---------- @mentions ---------- */
+const esc = t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const mentionRe = (name = myName) => new RegExp("@(" + [name, "everyone", "all"].map(esc).join("|") + ")(?![\\p{L}\\p{N}_])", "iu");
+const mentionsMe = m => !!m.body && m.uid !== me && mentionRe().test(m.body);
+let topicList = [], mentionList = [], ringUntil = {}, mentionsReady = false, lastMentionAt = 0;
+let opened = {}, openedPrimed = false;
+try { opened = JSON.parse(localStorage.getItem("chatOpen:" + room)) || {}; } catch (e) {}
+
+// Turn "@Name" into a highlighted span, for every name in the room.
+function richText(text) {
+  const names = [...new Set([...members.map(x => x.name), "everyone", "all"])].filter(Boolean).sort((a, b) => b.length - a.length);
+  const re = new RegExp("@(" + names.map(esc).join("|") + ")(?![\\p{L}\\p{N}_])", "giu"), out = [];
+  let i = 0, x;
+  while ((x = re.exec(text))) {
+    if (x.index > i) out.push(text.slice(i, x.index));
+    out.push(el("span", { className: "mention", textContent: x[0] }));
+    i = x.index + x[0].length;
+  }
+  if (i < text.length) out.push(text.slice(i));
+  return out;
+}
+
+// Remember how far I've read each topic, so an unread @mention keeps its glow until I open that topic.
+function updateOpened() {
+  if (!openedPrimed) { openedPrimed = true; for (const t of topicList) if (opened[t.id] === undefined) opened[t.id] = Date.now(); } // only on first load, so old mentions don't glow
+  const newest = Math.max(0, ...msgs.map(m => Date.parse(m.created_at)));
+  if (newest && !document.hidden && $("list").offsetParent) opened[topic] = Math.max(opened[topic] || 0, newest);
+  try { localStorage.setItem("chatOpen:" + room, JSON.stringify(opened)); } catch (e) {}
+}
+function renderTopics() {
+  const now = Date.now();
+  let other = false;
+  $("topics").replaceChildren(...topicList.map(x => {
+    const unread = mentionList.some(m => m.topic === x.id && Date.parse(m.created_at) > (opened[x.id] || 0));
+    if (unread && x.id !== topic) other = true;
+    return el("button", {
+      className: [x.id === topic && "on", unread && "mention", ringUntil[x.id] > now && "ring"].filter(Boolean).join(" "),
+      onclick: () => { topic = x.id; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); }
+    }, el("span", { className: "av", textContent: "#" }), el("span", { textContent: x.name }), unread && el("span", { className: "at", textContent: "@" }));
+  }));
+  if (hasSolved) $("topics").append(el("button", { className: topic === SOLVED ? "on solved-topic" : "solved-topic", onclick: () => { topic = SOLVED; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); } },
+    el("span", { className: "av", textContent: "✅" }), el("span", { textContent: "Solved Cases" }), solvedCount ? el("span", { className: "at count", textContent: solvedCount }) : ""));
+  $("back").classList.toggle("dot", other);
+  document.querySelector("#chat header").classList.toggle("ring", ringUntil[topic] > now);
+}
+// Light up a topic for 1.8 seconds, however quickly the list redraws.
+function ringTopic(t) {
+  ringUntil[t] = Date.now() + 1800;
+  renderTopics();
+  setTimeout(renderTopics, 1850);
+}
+function alertMentions(list) {
+  const first = !mentionsReady;
+  mentionsReady = true;
+  const at = list[0] ? Date.parse(list[0].created_at) : 0;
+  if (first) { lastMentionAt = at; return; }       // first load: don't ring for old mentions
+  const fresh = list.filter(m => Date.parse(m.created_at) > lastMentionAt);
+  if (!fresh.length) return;
+  lastMentionAt = at;
+  for (const t of new Set(fresh.map(m => m.topic))) ringTopic(t);
+  chime();
+  if (document.hasFocus() && !document.hidden) return;
+  unread++; badge();
+  const m = fresh[0];
+  if (swReg && Notification.permission === "granted" && store.get("chatPush") === "on")
+    swReg.showNotification((m.name || "Someone") + " mentioned you" + (m.topic !== room && topicNames[m.topic] ? " · # " + topicNames[m.topic] : ""), {
+      body: (m.body || "").slice(0, 140), tag: "m-" + m.id, icon: "apple-touch-icon.png", badge: "favicon-32.png", data: { room, topic: m.topic }
+    }).catch(() => {});
+}
+
+// Type @ to pick someone from the room.
+const mbox = el("div", { className: "mention-box", hidden: true });
+document.querySelector("#chat footer").append(mbox);
+let mItems = [], mIndex = 0;
+function mentionQuery() {
+  const t = $("text"), before = t.value.slice(0, t.selectionStart), x = /(?:^|\s)@([^\s@]*)$/.exec(before);
+  return x ? { q: x[1].toLowerCase(), start: before.length - x[1].length - 1 } : null;
+}
+function updateMention() {
+  const mq = mentionQuery();
+  mItems = mq ? [...new Set([...members.filter(x => x.uid !== me).map(x => x.name), "everyone"])].filter(n => n && n.toLowerCase().startsWith(mq.q)).slice(0, 6) : [];
+  if (!mItems.length) { mbox.hidden = true; return; }
+  mIndex = Math.min(mIndex, mItems.length - 1);
+  mbox.replaceChildren(...mItems.map((n, i) => el("button", { type: "button", className: i === mIndex ? "on" : "", textContent: "@" + n, onpointerdown: e => { e.preventDefault(); pickMention(n); } })));
+  mbox.hidden = false;
+}
+function pickMention(n) {
+  const mq = mentionQuery(), t = $("text");
+  if (!mq) return;
+  const after = t.value.slice(t.selectionStart), head = t.value.slice(0, mq.start) + "@" + n + " ";
+  t.value = head + after;
+  t.setSelectionRange(head.length, head.length);
+  mbox.hidden = true;
+  t.focus();
+}
+$("text").oninput = updateMention;
+$("text").onclick = updateMention;
+
+
+/* ---------- Profile picture ---------- */
+const BOX = 260, OUT = 256;
+let crop = null; // { img, zoom, x, y } where x,y is the pan in box pixels
+function renderProfile() {
+  if (!$("profile")) return;
+  $("profile").hidden = !hasAvatar;
+  const mine = members.find(x => x.uid === me);
+  $("profileAv").replaceChildren(avatar(myName, me));
+  $("removePhoto").hidden = !mine?.avatar;
+}
+function layoutCrop() {
+  const { img, zoom } = crop, scale = BOX / Math.min(img.width, img.height) * zoom;
+  const w = img.width * scale, h = img.height * scale;
+  crop.x = Math.max(-(w - BOX) / 2, Math.min((w - BOX) / 2, crop.x));
+  crop.y = Math.max(-(h - BOX) / 2, Math.min((h - BOX) / 2, crop.y));
+  Object.assign($("cropImg").style, { width: w + "px", height: h + "px", left: (BOX - w) / 2 + crop.x + "px", top: (BOX - h) / 2 + crop.y + "px" });
+  crop.scale = scale;
+}
+async function openCropper(file) {
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch (e) { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }).catch(() => null); }
+  if (!img) return toast("That photo couldn't be opened. Try a JPG or PNG.");
+  // The preview needs a normal image element; draw the bitmap to a canvas once.
+  const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+  c.getContext("2d").drawImage(img, 0, 0);
+  crop = { img: c, zoom: 1, x: 0, y: 0 };
+  $("cropImg").src = c.toDataURL("image/jpeg", .92);
+  $("zoom").value = 1;
+  layoutCrop();
+  $("cropper").showModal();
+}
+{
+  const box = $("cropBox");
+  let drag = null;
+  box.onpointerdown = e => { drag = { px: e.clientX, py: e.clientY, x: crop.x, y: crop.y }; box.setPointerCapture(e.pointerId); };
+  box.onpointermove = e => { if (!drag) return; crop.x = drag.x + e.clientX - drag.px; crop.y = drag.y + e.clientY - drag.py; layoutCrop(); };
+  box.onpointerup = box.onpointercancel = () => { drag = null; };
+  box.onwheel = e => { e.preventDefault(); $("zoom").value = Math.min(4, Math.max(1, +$("zoom").value - e.deltaY / 500)); $("zoom").oninput(); };
+  $("zoom").oninput = () => { crop.zoom = +$("zoom").value; layoutCrop(); };
+}
+$("cropCancel").onclick = () => $("cropper").close();
+$("cropSave").onclick = async () => {
+  const k = OUT / BOX, c = document.createElement("canvas"); c.width = c.height = OUT;
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, OUT, OUT);
+  g.drawImage(crop.img, (BOX - crop.img.width * crop.scale) / 2 * k + crop.x * k, (BOX - crop.img.height * crop.scale) / 2 * k + crop.y * k, crop.img.width * crop.scale * k, crop.img.height * crop.scale * k);
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", .85));
+  $("cropSave").disabled = true;
+  try {
+    const old = members.find(x => x.uid === me)?.avatar;
+    const path = `${room}/${me}/avatar-${Date.now()}.jpg`;
+    await ok(db.storage.from("chat").upload(path, blob, { contentType: "image/jpeg" }));
+    await ok(db.from("members").upsert({ room, uid: me, name: myName, avatar: path }, { onConflict: "room,uid" }));
+    signed[path] = URL.createObjectURL(blob);
+    const mine = members.find(x => x.uid === me); if (mine) mine.avatar = path;
+    if (old) db.storage.from("chat").remove([old]).catch(() => {});
+    $("cropper").close(); toast("Profile photo updated");
+    ping(); render(); renderProfile(); renderOnline();
+  } catch (e) {} finally { $("cropSave").disabled = false; }
+};
+$("changePhoto").onclick = () => $("avatarFile").click();
+$("avatarFile").onchange = () => { const f = $("avatarFile").files[0]; $("avatarFile").value = ""; if (f) openCropper(f); };
+$("removePhoto").onclick = async () => {
+  const old = members.find(x => x.uid === me)?.avatar;
+  await ok(db.from("members").upsert({ room, uid: me, name: myName, avatar: null }, { onConflict: "room,uid" }));
+  if (old) db.storage.from("chat").remove([old]).catch(() => {});
+  const mine = members.find(x => x.uid === me); if (mine) mine.avatar = null;
+  ping(); render(); renderProfile(); renderOnline();
+};
+
+// First visit goes to the name page, keeping the invite room.
+let needsName = false;
+try {
+  myName = localStorage.getItem("chatName");
+  needsName = !myName;
+  if (needsName) location.replace("name.html?room=" + encodeURIComponent(room));
+} catch (e) {}
+myName = myName || "Member " + Math.floor(1000 + Math.random() * 9000);
+const nameInput = el("input", { value: myName, maxLength: 30, ariaLabel: "Your name", placeholder: "Your name" });
+$("online").before(el("h2", { textContent: "Your name (tap to change)" }), nameInput);
+renderProfile();
+nameInput.onchange = async () => {
+  myName = nameInput.value.trim() || myName;
+  nameInput.value = myName;
+  try { localStorage.setItem("chatName", myName); } catch (e) {}
+  if (!me) return;
+  await ok(db.from("members").upsert({ room, uid: me, name: myName }, { onConflict: "room,uid" }));
+  channel.track({ name: myName });
+  ping();
+};
+$("rename").onclick = () => { location.href = "name.html?room=" + encodeURIComponent(room); };
+$("sub").textContent = "Signing in…";
+setTimeout(() => { if (!me && !joinError) $("sub").textContent = "Stuck at: " + step; }, 12000);
+if (!needsName) start().catch(err => {
+  joinError = "Could not sign in: " + [err.status, err.code, err.message].filter(Boolean).join(" ");
+  $("sub").textContent = joinError;
+  $("sub").style.whiteSpace = "normal";
+});

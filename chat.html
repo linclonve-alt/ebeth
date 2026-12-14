@@ -5,15 +5,23 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Group chat · Workdesk</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#3358d4">
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/site.css">
-<link rel="stylesheet" href="css/chat.css">
+<link rel="stylesheet" href="css/chat.css?v=10">
 </head>
 <body class="layout-app chat" data-nav="chat">
 <script src="js/shell.js"></script>
 <div id="chat">
 <aside>
   <h1>Case chat</h1>
+  <div id="profile" hidden>
+    <span id="profileAv"></span>
+    <div><button id="changePhoto" type="button">Change photo</button> <button id="removePhoto" type="button" hidden>Remove</button></div>
+    <input id="avatarFile" type="file" accept="image/*" hidden>
+  </div>
   <h2>Online now (<span id="count">0</span>)</h2>
   <div id="online"></div>
   <form id="newTopic"><input id="topicName" placeholder="New topic" maxlength="40" required> <button># Add</button></form>
@@ -24,6 +32,7 @@
   <header>
     <button id="back" aria-label="Back to topics">‹</button>
     <div><b id="title"># General</b><small id="sub"></small></div>
+    <button id="bell" aria-label="Turn on notifications" title="Turn on notifications"><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg></button>
     <button id="copy">Copy link</button>
     <button id="rename" aria-label="Rename yourself">✏️</button>
     <button id="gear" aria-label="Chat settings">⚙️</button>
@@ -34,19 +43,34 @@
     <button id="pic" aria-label="Send photo">📷</button>
     <input id="file" type="file" accept="image/*" hidden>
     <input id="text" type="text" placeholder="Aa" maxlength="2000">
-    <button id="send">Send</button>
+    <button id="send" aria-label="Send" title="Send"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
   </footer>
 </main>
 </div>
 <dialog id="settings"><form method="dialog">
+  <p><b>Notifications</b></p>
+  <div id="notify"></div>
+  <div id="people"></div>
   <p><b>Supabase usage (free plan)</b></p>
   <div id="usage">Loading…</div>
   <p><small>Monthly realtime messages (limit 2M) and egress (5 GB) can’t be read from the chat. <a href="https://supabase.com/dashboard/org/_/usage" target="_blank">Check them in your dashboard</a>.</small></p>
   <button>Close</button>
 </form></dialog>
+<dialog id="cropper"><form method="dialog" onsubmit="return false">
+  <p><b>Profile photo</b><br><small>Drag to move, use the slider to zoom. The circle is what everyone will see.</small></p>
+  <div id="cropBox"><img id="cropImg" alt="" draggable="false"></div>
+  <input id="zoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Zoom">
+  <div class="dlg-actions"><button id="cropCancel" type="button">Cancel</button> <button id="cropSave" type="button" class="primary">Save</button></div>
+</form></dialog>
+<dialog id="solveDlg"><form method="dialog" onsubmit="return false">
+  <p><b>Mark as solved</b><br><small id="solvePreview"></small></p>
+  <label>Why did it happen?<textarea id="whyText" rows="3" maxlength="600" placeholder="The cause or reason"></textarea></label>
+  <label>How was it solved?<textarea id="howText" rows="3" maxlength="600" placeholder="What was done to fix it"></textarea></label>
+  <div class="dlg-actions"><button id="solveCancel" type="button">Cancel</button> <button id="solveGo" type="button" class="primary">Mark as solved</button></div>
+</form></dialog>
 <div id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat-v9.js"></script>
+<script src="js/chat-v10.js"></script>
 </body>
 </html>
