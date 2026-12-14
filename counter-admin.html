@@ -68,9 +68,15 @@
         <label>to <input type="date" id="acTo"></label>
       </div>
       <div class="scroll"><table>
-        <thead><tr><th>Worker</th><th>Cases today</th><th>Earned today</th><th>Total cases</th><th>Total balance</th><th>Invoice period</th><th>AHT today</th><th>AHT period</th><th></th></tr></thead>
+        <thead><tr><th>Worker</th><th>Payment details</th><th>Cases today</th><th>Earned today</th><th>Total cases</th><th>Total balance</th><th>Invoice period</th><th>AHT today</th><th>AHT period</th><th></th></tr></thead>
         <tbody id="acRows"></tbody><tfoot id="acFoot"></tfoot>
       </table></div>
+      <h2 class="gih">Generated invoices <small>(made every Dec 31, 10:00 PM PHT, due 11:00 PM)</small></h2>
+      <div class="scroll"><table id="genTable">
+        <thead><tr><th>Invoice</th><th>Worker</th><th>Period</th><th>Amount</th><th>Due</th><th>Pay to</th><th></th></tr></thead>
+        <tbody id="genRows"></tbody>
+      </table></div>
+      <div class="err" id="genMsg"></div>
       <p class="fx"><span id="acNote"></span>. <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">Rates by Exchange Rate API</a></p>
     </div>
     <main>

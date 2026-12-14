@@ -151,6 +151,16 @@ async function loadFx(done){
 
 /* ---- accounting and invoices ---- */
 let days=[],clockLog=new Map(),acct=false,acctT=0,inv=null,invName=null;
+let payMap=new Map(),genInv=[];
+const PAY_M={gcash:"GCash",maya:"Maya",bank:"Bank transfer",paypal:"PayPal",other:"Other"};
+const payText=p=>p?(PAY_M[p.method]||p.method)+(p.bank_name?" · "+p.bank_name:"")+" · "+p.account_name+" · "+p.account_number:"";
+const phtStamp=ms=>new Date(ms).toLocaleString("en-US",{timeZone:"Asia/Manila",month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit"})+" PHT";
+async function loadPayInfo(){
+  const [p,i]=await Promise.all([sb.from("worker_payment").select("worker,method,account_name,account_number,bank_name"),
+    sb.from("worker_invoices").select("id,worker,no,period_start,period_end,due_at,cutoff_at,lines,total_milli,pay_to").order("period_end",{ascending:false}).order("worker")]);
+  payMap=new Map((p.data||[]).map(x=>[x.worker.toLowerCase(),x]));genInv=i.data||[];
+  const e=p.error||i.error;$("genMsg").textContent=e?"Can't load payment details or invoices: "+e.message+" (has supabase/payment-invoices.sql been run?)":"";
+}
 const sumBy=(list,k)=>list.reduce((t,d)=>t+d[k],0);
 async function fetchAll(table,cols){   /* Supabase returns at most 1000 rows per request */
   const all=[];
@@ -174,7 +184,7 @@ async function loadAcct(){
     tasks.forEach((t,w)=>{const bon=BellBonus.byDay(t);for(const d in t){const x=get(w,d);x.tasks=t[d];x.base=t[d]*16;x.auto=bon[d]*3100}});
     extra.forEach(r=>{get(r.worker,r.day)[r.kind]+=Math.round(Number(r.amount)*1000)});
     days=[...m.values()].filter(x=>{x.total=x.base+x.auto+x.bonus+x.training;return x.total>0}).sort((a,b)=>a.day.localeCompare(b.day));
-    renderAcct();
+    await loadPayInfo();renderAcct();
   }catch(e){$("acNote").textContent="Can't load accounting: "+e.message}
 }
 const acctSoon=()=>{clearTimeout(acctT);acctT=setTimeout(loadAcct,800)};
@@ -184,18 +194,50 @@ const aht=list=>{const t=list.filter(d=>d.tasks&&workedOn(d)>0);return fmtAht(t.
 const openRows=new Set();
 function renderAcct(){
   const body=$("acRows");body.textContent="";$("acFoot").textContent="";
-  const line=(parent,cells)=>{const tr=el("tr");cells.forEach(c=>{const td=el("td");td.dataset.label=["Worker","Cases today","Earned today","Total cases","Total balance","Invoice period","AHT today","AHT period",""][tr.children.length];if(c instanceof Node)td.appendChild(c);else td.textContent=c;tr.appendChild(td)});parent.appendChild(tr)};
+  const line=(parent,cells)=>{const tr=el("tr");cells.forEach(c=>{const td=el("td");td.dataset.label=["Worker","Payment details","Cases today","Earned today","Total cases","Total balance","Invoice period","AHT today","AHT period",""][tr.children.length];if(c instanceof Node)td.appendChild(c);else td.textContent=c;tr.appendChild(td)});parent.appendChild(tr)};
   const figures=list=>{const now=list.filter(d=>d.day===today());return [sumBy(now,"tasks"),money(sumBy(now,"total")),sumBy(list,"tasks"),money(sumBy(list,"total")),money(sumBy(list.filter(inPeriod),"total")),aht(now),aht(list.filter(inPeriod))]};
   [...new Set([...W.keys(),...days.map(d=>d.worker)])].sort().forEach(n=>{
     const b=el("button","btn sm","Invoice");b.addEventListener("click",()=>openInvoice(n));
-    line(body,[n,...figures(days.filter(d=>d.worker===n)),b]);
+    const pi=payMap.get(n.toLowerCase()),pc=el("span",pi?null:"err",pi?payText(pi):"Missing");
+    line(body,[n,pc,...figures(days.filter(d=>d.worker===n)),b]);
   });
-  line($("acFoot"),["Everyone",...figures(days),""]);
+  line($("acFoot"),["Everyone","",...figures(days),""]);
   document.querySelectorAll("#acct tbody tr, #acct tfoot tr").forEach(tr=>{
     const n=tr.cells[0].textContent;tr.classList.toggle("open",openRows.has(n));
     tr.onclick=e=>{if(!phone.matches||e.target.closest("button"))return;openRows.has(n)?openRows.delete(n):openRows.add(n);tr.classList.toggle("open")};
   });
   $("acNote").textContent=fxNote();
+  renderGen();
+}
+function renderGen(){
+  const body=$("genRows");body.textContent="";
+  if(!genInv.length){const tr=el("tr"),td=el("td","",$("genMsg").textContent?"":"No invoices generated yet.");td.colSpan=7;tr.appendChild(td);body.appendChild(tr);return}
+  genInv.forEach(v=>{
+    const tr=el("tr"),b=el("button","btn sm","View");b.addEventListener("click",()=>openSavedInvoice(v));
+    const pt=v.pay_to||payMap.get(v.worker.toLowerCase());
+    [v.no,v.worker,v.period_start+" to "+v.period_end,money(v.total_milli),phtStamp(Date.parse(v.due_at)),pt?payText(pt):"Missing",b].forEach((c,i)=>{
+      const td=el("td");td.dataset.label=["Invoice","Worker","Period","Amount","Due","Pay to",""][i];
+      if(c instanceof Node)td.appendChild(c);else{td.textContent=c;if(c==="Missing")td.className="err"}tr.appendChild(td)});
+    body.appendChild(tr);
+  });
+}
+function openSavedInvoice(v){
+  invName=null;                       /* a saved invoice does not follow the period pickers */
+  const rows=(v.lines||[]).map(d=>({day:d.day,tasks:d.tasks|0,base:+d.base,auto:+d.auto,bonus:+d.bonus,training:+d.training,total:+d.total}));
+  const box=$("invBody");box.textContent="";
+  box.appendChild(el("h2",null,"Invoice "+v.no));
+  [["Worker: "+v.worker],["Period: "+v.period_start+" to "+v.period_end],["Cut-off: "+phtStamp(Date.parse(v.cutoff_at))],["Due: "+phtStamp(Date.parse(v.due_at))],[fxNote()]].forEach(t=>box.appendChild(el("div",null,t[0])));
+  const head=["Date","Tasks","Task pay","600 bonus","Admin bonus","Training","Total"];
+  const table=el("table"),add=(cells,tag)=>{const tr=el("tr");cells.forEach(c=>tr.appendChild(el(tag||"td",null,String(c))));table.appendChild(tr)};
+  add(head,"th");
+  const cells=(label,l)=>[label,sumBy(l,"tasks"),...["base","auto","bonus","training","total"].map(k=>dollars(sumBy(l,k)))];
+  rows.forEach(d=>add(cells(d.day,[d])));add(cells("Total",rows));
+  box.appendChild(table);
+  box.appendChild(el("p","due","Amount due: "+money(v.total_milli)));
+  const pt=v.pay_to||payMap.get(v.worker.toLowerCase());
+  box.appendChild(el("p",null,pt?"Pay to: "+payText(pt):"Pay to: this worker hasn't added payment details yet."));
+  inv={no:v.no,head,rows};
+  $("inv").hidden=false;document.body.classList.add("invoicing");
 }
 function openInvoice(name){
   invName=name;
@@ -214,12 +256,8 @@ function openInvoice(name){
   add(cells("Total",rows));
   box.appendChild(table);
   box.appendChild(el("p","due","Amount due: "+money(sumBy(rows,"total"))));
-  const pay=el("p",null,"Pay to: loading…");box.appendChild(pay);
-  sb.from("worker_payment").select("method,account_name,account_number,bank_name").ilike("worker",name).maybeSingle().then(r=>{
-    if(invName!==name)return;
-    const p=r.data,M={gcash:"GCash",maya:"Maya",bank:"Bank transfer",paypal:"PayPal",other:"Other"};
-    pay.textContent=r.error?"Pay to: can't load payment details ("+r.error.message+")":p?"Pay to: "+(M[p.method]||p.method)+(p.bank_name?" · "+p.bank_name:"")+" · "+p.account_name+" · "+p.account_number:"Pay to: this worker hasn't added payment details yet.";
-  });
+  const pi=payMap.get(name.toLowerCase());
+  box.appendChild(el("p",null,pi?"Pay to: "+payText(pi):"Pay to: this worker hasn't added payment details yet."));
   inv={no,head,rows};
   $("inv").hidden=false;document.body.classList.add("invoicing");
 }

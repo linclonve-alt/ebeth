@@ -244,3 +244,7 @@ h2 .count:empty{display:none}
 
 /* dropdowns follow the theme instead of the browser's bright default */
 select.chipf,.pay select{background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;color-scheme:inherit}
+
+.gih{font-size:15px;margin:22px 0 8px}.gih small{font-weight:400;color:var(--mut);font-size:12.5px}
+#genTable td.err,#acct td .err{color:var(--bad)}
+@media (max-width:700px){#acct #genTable td:not(:first-child){display:flex!important}#acct #genTable td:first-child::after{content:none}#acct #genTable td:first-child::before{content:none}}
