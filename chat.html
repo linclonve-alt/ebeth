@@ -26,6 +26,7 @@
     <div><b id="title"># General</b><small id="sub"></small></div>
     <select id="filter" aria-label="Filter by case tag"><option value="">All tags</option></select>
     <button id="copy">Copy link</button>
+    <button id="rename" aria-label="Rename yourself">✏️</button>
     <button id="gear" aria-label="Chat settings">⚙️</button>
   </header>
   <div id="pins"></div>
@@ -40,7 +41,6 @@
   </footer>
 </main>
 </div>
-<dialog id="join"><form method="dialog"><p><b>Join the case</b></p><input id="name" placeholder="Your name" maxlength="30" required> <button>Join</button></form></dialog>
 <dialog id="settings"><form method="dialog">
   <p><b>Supabase usage (free plan)</b></p>
   <div id="usage">Loading…</div>
@@ -50,6 +50,6 @@
 <div id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat.js?v=2"></script>
+<script src="js/chat-v4.js"></script>
 </body>
 </html>

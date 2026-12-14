@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Your name · Workdesk</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script src="js/theme.js"></script>
+<link rel="stylesheet" href="css/site.css">
+</head>
+<body data-nav="chat">
+<script src="js/shell.js"></script>
+<main id="main" class="container" style="max-width:420px;padding-top:48px">
+  <form class="card" id="nameForm" style="display:flex;flex-direction:column;gap:14px">
+    <h1>Your chat name</h1>
+    <label class="field">Name <input class="input" id="myName" maxlength="30" required autocomplete="nickname"></label>
+    <button class="btn primary">Save and open chat</button>
+  </form>
+</main>
+<script>
+(function () {
+  var input = document.getElementById("myName");
+  var room = new URL(location.href).searchParams.get("room");
+  try { input.value = localStorage.getItem("chatName") || ""; } catch (e) {}
+  document.getElementById("nameForm").onsubmit = function (e) {
+    e.preventDefault();
+    var name = input.value.trim();
+    if (!name) return;
+    try { localStorage.setItem("chatName", name); }
+    catch (err) { alert("Your browser is blocking storage. Open the site outside private mode or in another browser."); return; }
+    location.href = "chat.html" + (room ? "?room=" + encodeURIComponent(room) : "");
+  };
+})();
+</script>
+</body>
+</html>
