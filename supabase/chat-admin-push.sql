@@ -252,3 +252,22 @@ begin
 end $$;
 revoke all on function public.post_bell_event(text, text, int, uuid) from public;
 grant execute on function public.post_bell_event(text, text, int, uuid) to anon, authenticated;
+
+
+-- 8. Archived topics ---------------------------------------------------------------------------
+-- Admins can archive a topic (it moves to an "Archived" list in the chat) and unarchive it again.
+alter table public.topics add column if not exists archived boolean not null default false;
+create or replace function public.set_topic_archived(p_id uuid, p_archived boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare r uuid;
+begin
+  select room into r from public.topics where id = p_id;
+  if r is null then raise exception 'Topic not found'; end if;
+  if p_id = r then raise exception 'General cannot be archived'; end if;
+  if not exists (select 1 from public.room_admins where room = r and uid = auth.uid()) then
+    raise exception 'Only admins can archive topics';
+  end if;
+  update public.topics set archived = p_archived where id = p_id;
+end $$;
+revoke all on function public.set_topic_archived(uuid, boolean) from public, anon;
+grant execute on function public.set_topic_archived(uuid, boolean) to authenticated;

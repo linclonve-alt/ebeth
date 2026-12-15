@@ -46,7 +46,7 @@ header b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
 .acts button{font-size:12px;padding:3px 10px}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px}
 #text{flex:1;min-width:0;border:0;background:var(--soft);color:var(--ink);border-radius:20px;padding:8px 14px;font:inherit;font-size:16px;line-height:1.4;resize:none;field-sizing:content;max-height:110px}
-#pic,#attach,#emo{background:none;padding:6px;font-size:20px}
+#archive,#pic,#attach,#emo{background:none;padding:6px;font-size:20px}
 #send{background:var(--blue);color:var(--accent-ink);font-weight:600}
 #tag{max-width:96px;padding:8px}
 #emojis{display:flex;flex-wrap:wrap;width:100%;max-height:140px;overflow:auto}
@@ -202,3 +202,9 @@ dialog textarea{border:0;background:var(--soft);color:var(--ink);border-radius:1
 #chat .file .fmeta{display:flex;flex-direction:column;min-width:0}
 #chat .file .fmeta b{font-weight:600;overflow-wrap:anywhere;word-break:break-word}
 #chat .file .fmeta small{opacity:.75}
+#topics .archive-toggle{margin-top:6px;border-top:1px solid var(--line);border-radius:0 0 10px 10px}
+#topics .archived{opacity:.75}
+#topics .archive-toggle .av,#topics .archived .av{background:var(--soft);font-size:16px}
+#archive{background:none;padding:6px;font-size:18px}
+body.kb #chat{padding-bottom:0}
+body.kb.chat>.site-nav{display:none}

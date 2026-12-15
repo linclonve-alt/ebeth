@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <title>Group chat · Workdesk</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#3358d4">
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/site.css">
-<link rel="stylesheet" href="css/chat.css?v=13">
+<link rel="stylesheet" href="css/chat.css?v=14">
 </head>
 <body class="layout-app chat" data-nav="chat">
 <script src="js/shell.js?v=3"></script>
@@ -32,6 +32,7 @@
   <header>
     <button id="back" aria-label="Back to topics">‹</button>
     <div><b id="title"># General</b><small id="sub"></small></div>
+    <button id="archive" aria-label="Archive this topic" title="Archive this topic" hidden>🗄️</button>
     <button id="bell" aria-label="Turn on notifications" title="Turn on notifications"><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg></button>
     <button id="copy">Copy link</button>
     <button id="rename" aria-label="Rename yourself">✏️</button>
@@ -77,6 +78,6 @@
 <div id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat-v10.js?v=15"></script>
+<script src="js/chat-v10.js?v=16"></script>
 </body>
 </html>

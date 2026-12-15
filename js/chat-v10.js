@@ -10,7 +10,7 @@ url.searchParams.set("room", room); history.replaceState(null, "", url);
 let topicNames = {};
 let me, myName, topic = url.searchParams.get("topic") || room, members = [], msgs = [], cursors = [], seq = 0, timer, channel;
 const SOLVED = "solved"; // built-in topic: a view of every message marked as solved
-let hasSolved = false, hasAvatar = false, solvedCount = 0, people = [];
+let hasSolved = false, hasArchive = false, showArchived = false, hasAvatar = false, solvedCount = 0, people = [];
 function renderOnline() {
   $("online").replaceChildren(...people.map(p => el("div", { className: "person" }, avatar(p.name, p.uid), el("small", { textContent: p.name }))));
 }
@@ -23,6 +23,22 @@ function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
   e.append(...kids.filter(Boolean));
   return e;
+}
+// Phone keyboards: iPhones slide the page up and hide the message box. Keep the whole chat inside the part of the
+// screen the keyboard leaves free, and hide the top menu while typing so there is room for the messages.
+if (window.visualViewport) {
+  const vv = visualViewport;
+  let wasKb = false;
+  const fit = () => {
+    const kb = window.innerHeight - vv.height > 100;
+    document.body.classList.toggle("kb", kb);
+    document.body.style.height = kb ? vv.height + "px" : "";
+    if (kb && (window.scrollY || vv.offsetTop)) scrollTo(0, 0);
+    if (kb && !wasKb) { const l = document.getElementById("list"); if (l) l.scrollTop = l.scrollHeight; }
+    wasKb = kb;
+  };
+  vv.addEventListener("resize", fit);
+  vv.addEventListener("scroll", fit);
 }
 function toast(t) { $("toast").textContent = t; $("toast").hidden = false; setTimeout(() => $("toast").hidden = true, 5000); }
 async function ok(query) { const r = await query; if (r.error) { toast(r.error.message); throw r.error; } return r.data; }
@@ -43,6 +59,7 @@ async function start() {
   // otherwise the socket keeps running but silently stops delivering events (stale "Seen").
   db.auth.onAuthStateChange((_event, s) => { if (s) db.realtime.setAuth(s.access_token); });
   hasSolved = !(await db.from("messages").select("solved,solved_why").limit(1)).error;
+  hasArchive = !(await db.from("topics").select("archived").limit(1)).error;
   hasAvatar = !(await db.from("members").select("avatar").limit(1)).error;
   connect();
   refresh();
@@ -681,20 +698,45 @@ function updateOpened() {
 function renderTopics() {
   const now = Date.now();
   let other = false;
-  $("topics").replaceChildren(...topicList.map(x => {
-    const unread = mentionList.some(m => m.topic === x.id && Date.parse(m.created_at) > (opened[x.id] || 0));
+  const open = t => { topic = t; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); };
+  const row = (x, archived) => {
+    const unread = !archived && mentionList.some(m => m.topic === x.id && Date.parse(m.created_at) > (opened[x.id] || 0));
     if (unread && x.id !== topic) other = true;
     return el("button", {
-      className: [x.id === topic && "on", unread && "mention", ringUntil[x.id] > now && "ring"].filter(Boolean).join(" "),
-      onclick: () => { topic = x.id; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); }
-    }, el("span", { className: "av", textContent: "#" }), el("span", { textContent: x.name }), unread && el("span", { className: "at", textContent: "@" }),
-      window.unreadByTopic?.[x.id] && el("span", { className: "new", textContent: window.unreadByTopic[x.id] }));
-  }));
-  if (hasSolved) $("topics").append(el("button", { className: topic === SOLVED ? "on solved-topic" : "solved-topic", onclick: () => { topic = SOLVED; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); } },
+      className: [x.id === topic && "on", unread && "mention", ringUntil[x.id] > now && "ring", archived && "archived"].filter(Boolean).join(" "),
+      onclick: () => open(x.id)
+    }, el("span", { className: "av", textContent: archived ? "🗄" : "#" }), el("span", { textContent: x.name }), unread && el("span", { className: "at", textContent: "@" }),
+      !archived && window.unreadByTopic?.[x.id] && el("span", { className: "new", textContent: window.unreadByTopic[x.id] }));
+  };
+  const live = topicList.filter(x => !x.archived), old = topicList.filter(x => x.archived);
+  $("topics").replaceChildren(...live.map(x => row(x, false)));
+  if (hasSolved) $("topics").append(el("button", { className: topic === SOLVED ? "on solved-topic" : "solved-topic", onclick: () => open(SOLVED) },
     el("span", { className: "av", textContent: "✅" }), el("span", { textContent: "Solved Cases" }), solvedCount ? el("span", { className: "at count", textContent: solvedCount }) : ""));
+  // Archived topics stay out of the way until "Archived" is opened.
+  if (old.length) {
+    const openNow = showArchived || old.some(x => x.id === topic);
+    $("topics").append(el("button", { className: "archive-toggle", onclick: () => { showArchived = !openNow; renderTopics(); } },
+      el("span", { className: "av", textContent: "🗄" }), el("span", { textContent: "Archived" }), el("span", { className: "at count", textContent: old.length })));
+    if (openNow) $("topics").append(...old.map(x => row(x, true)));
+  }
   $("back").classList.toggle("dot", other);
   document.querySelector("#chat header").classList.toggle("ring", ringUntil[topic] > now);
+  const cur = topicList.find(x => x.id === topic);
+  const canArchive = hasArchive && isAdmin() && cur && topic !== room && topic !== SOLVED;
+  $("archive").hidden = !canArchive;
+  if (canArchive) { $("archive").textContent = cur.archived ? "📤" : "🗄️"; $("archive").title = $("archive").ariaLabel = cur.archived ? "Unarchive this topic" : "Archive this topic"; }
 }
+async function toggleArchive() {
+  const cur = topicList.find(x => x.id === topic);
+  if (!cur) return;
+  const to = !cur.archived;
+  if (to && !confirm("Archive # " + cur.name + "? It moves to the Archived list. You can unarchive it any time.")) return;
+  await ok(db.rpc("set_topic_archived", { p_id: cur.id, p_archived: to }));
+  toast(to ? "Archived # " + cur.name : "Unarchived # " + cur.name);
+  if (to) { topic = room; document.body.classList.remove("chat"); }
+  refresh(); ping();
+}
+$("archive").onclick = () => toggleArchive().catch(() => {});
 // Light up a topic for 1.8 seconds, however quickly the list redraws.
 function ringTopic(t) {
   ringUntil[t] = Date.now() + 1800;
