@@ -42,6 +42,8 @@
   <footer>
     <button id="pic" aria-label="Send photo">📷</button>
     <input id="file" type="file" accept="image/*" hidden>
+    <button id="attach" aria-label="Attach a file" title="Attach a file">📎</button>
+    <input id="doc" type="file" hidden>
     <textarea id="text" rows="1" placeholder="Aa" aria-label="Message" maxlength="2000" autocomplete="off" enterkeyhint="send"></textarea>
     <button id="send" aria-label="Send" title="Send"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
   </footer>
@@ -75,6 +77,6 @@
 <div id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat-v10.js?v=14"></script>
+<script src="js/chat-v10.js?v=15"></script>
 </body>
 </html>

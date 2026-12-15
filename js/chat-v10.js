@@ -104,7 +104,13 @@ async function refresh() {
   mentionList = (mentionRows.data || []).filter(mentionsMe);
   const rx = await db.from("reactions").select("*").eq("room", room);
   const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
-  if (paths.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(paths, 86400))) signed[s.path] = s.signedUrl;
+  const pics = paths.filter(p => !isFile(p)), docs = paths.filter(isFile);
+  if (pics.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(pics, 86400))) signed[s.path] = s.signedUrl;
+  // Files get a link that saves them under their real name instead of opening in the tab.
+  await Promise.all(docs.map(async p => {
+    const r = await db.storage.from("chat").createSignedUrl(p, 86400, { download: fileName(p) });
+    if (r.data) signed[p] = r.data.signedUrl;
+  }));
   if (n !== seq) return;
   // Bell-counter updates ("ara timed in") are posted under an admin's uid; show them as plain status lines instead.
   for (const m of [...ms, ...last]) if (m.system || (!m.image && window.BELL_LINE.test(m.body))) { m.system = true; m.uid = "system"; }
@@ -112,7 +118,7 @@ async function refresh() {
   reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse();
   topicList = tp;
   $("title").textContent = topic === SOLVED ? "✅ Solved Cases" : "# " + (tp.find(x => x.id === topic)?.name || "General");
-  $("pins").replaceChildren(...pins.map(p => el("div", { textContent: "📌 " + p.name + ": " + (p.body || "Photo"), onclick: () => $(p.id)?.scrollIntoView({ block: "center" }) })));
+  $("pins").replaceChildren(...pins.map(p => el("div", { textContent: "📌 " + p.name + ": " + (p.body || attached(p).replace(/^\S+ /, "") || "Photo"), onclick: () => $(p.id)?.scrollIntoView({ block: "center" }) })));
   render();
   renderOnline(); renderProfile();
   alertMentions(mentionList);
@@ -177,7 +183,11 @@ document.querySelector("#chat footer").before(lockBar);
 const replyBar = el("div", { className: "reply-bar", hidden: true });
 document.querySelector("#chat footer").before(replyBar);
 const nameFor = m => members.find(x => x.uid === m.uid)?.name || m.name;
-const snippet = m => (m.body || "📷 Photo").slice(0, 80);
+// Photos and files share the messages.image column. File paths carry the original name after "__"; photo paths never do.
+const isFile = p => !!p && p.split("/").pop().includes("__");
+const fileName = p => { const n = p.split("/").pop(); return n.slice(n.indexOf("__") + 2); };
+const attached = m => m.image ? (isFile(m.image) ? "📎 " + fileName(m.image) : "📷 Photo") : "";
+const snippet = m => (m.body || attached(m) || "📷 Photo").slice(0, 80);
 function startReply(m) {
   replying = m;
   replyBar.replaceChildren(el("div", {}, el("b", { textContent: "Replying to " + (m.uid === me ? "yourself" : nameFor(m)) }), el("small", { textContent: snippet(m) })),
@@ -232,7 +242,7 @@ async function openSolved(id) {
 function setSolved(m, solved) {
   if (!solved) return finishSolved(m, false);
   $("whyText").value = $("howText").value = "";
-  $("solvePreview").textContent = (m.body || "📷 Photo").slice(0, 120);
+  $("solvePreview").textContent = (m.body || attached(m) || "📷 Photo").slice(0, 120);
   $("solveDlg").showModal();
   $("solveGo").onclick = async () => {
     const why = $("whyText").value.trim(), how = $("howText").value.trim();
@@ -310,7 +320,11 @@ function render() {
     let node = nodes.get(m.id);
     if (node?.sig !== sig) {
       const content = holdable(el("div", { className: "content" },
-        m.image && el("img", { className: "photo", src: signed[m.image], alt: "Shared photo", draggable: false, onload: stick, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
+        m.image && isFile(m.image) && el("a", { className: "file", href: signed[m.image], download: fileName(m.image), target: "_blank", rel: "noopener noreferrer",
+          onclick: e => { e.stopPropagation(); if (held) e.preventDefault(); } },
+          el("span", { className: "ficon", textContent: "📄" }),
+          el("span", { className: "fmeta" }, el("b", { textContent: fileName(m.image) }), el("small", { textContent: "Tap to download" }))),
+        m.image && !isFile(m.image) && el("img", { className: "photo", src: signed[m.image], alt: "Shared photo", draggable: false, onload: stick, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
         m.body && el("div", { className: "bubble" }, ...richText(m.body))), m);
       const tool = (icon, label, fn) => el("button", { textContent: icon, title: label, ariaLabel: label, onclick: e => { e.stopPropagation(); fn(); } });
       const line = el("div", { className: "line" }, content,
@@ -413,6 +427,20 @@ $("file").onchange = async () => {
   try { await post({ image: path, body }, () => ok(db.storage.from("chat").upload(path, file))); }
   catch { $("text").value = body || ""; }
 };
+$("attach").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : $("doc").click();
+$("doc").onchange = async () => {
+  const file = $("doc").files[0];
+  $("doc").value = "";
+  if (!file) return;
+  if (file.size > 25e6) return toast("Choose a file under 25 MB.");
+  const safe = file.name.replace(/\s+/g, "_").replace(/[^\w.\-]+/g, "").replace(/_{2,}/g, "_").slice(-80) || "file";
+  const path = `${room}/${me}/${crypto.randomUUID()}__${safe}`;
+  signed[path] = URL.createObjectURL(file);
+  const body = $("text").value.trim() || null;
+  $("text").value = "";
+  try { await post({ image: path, body }, () => ok(db.storage.from("chat").upload(path, file, { contentType: file.type || "application/octet-stream" }))); }
+  catch { $("text").value = body || ""; }
+};
 $("newTopic").onsubmit = async e => {
   e.preventDefault();
   const name = $("topicName").value.trim();
@@ -499,7 +527,7 @@ function alertNew(m) {
   // Show it from here too, with the same tag the server push uses, so the two collapse into one.
   if (swReg && Notification.permission === "granted" && store.get("chatPush") === "on")
     swReg.showNotification((m.name || "Someone") + (m.topic !== room && topicNames[m.topic] ? " · # " + topicNames[m.topic] : ""), {
-      body: (m.body || "📷 Photo").slice(0, 140), tag: "m-" + m.id, icon: "apple-touch-icon.png", badge: "favicon-32.png",
+      body: (m.body || attached(m) || "📷 Photo").slice(0, 140), tag: "m-" + m.id, icon: "apple-touch-icon.png", badge: "favicon-32.png",
       data: { room, topic: m.topic }
     }).catch(() => {});
 }
@@ -610,16 +638,36 @@ let opened = {}, openedPrimed = false;
 try { opened = JSON.parse(localStorage.getItem("chatOpen:" + room)) || {}; } catch (e) {}
 
 // Turn "@Name" into a highlighted span, for every name in the room.
+// Web addresses in a message become real links (they open in a new tab); @names get their highlight.
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"]+/giu;
 function richText(text) {
   const names = [...new Set([...members.map(x => x.name), "everyone", "all"])].filter(Boolean).sort((a, b) => b.length - a.length);
   const re = new RegExp("@(" + names.map(esc).join("|") + ")(?![\\p{L}\\p{N}_])", "giu"), out = [];
-  let i = 0, x;
-  while ((x = re.exec(text))) {
-    if (x.index > i) out.push(text.slice(i, x.index));
-    out.push(el("span", { className: "mention", textContent: x[0] }));
-    i = x.index + x[0].length;
+  const mentions = chunk => {
+    let i = 0, x;
+    re.lastIndex = 0;
+    while ((x = re.exec(chunk))) {
+      if (x.index > i) out.push(chunk.slice(i, x.index));
+      out.push(el("span", { className: "mention", textContent: x[0] }));
+      i = x.index + x[0].length;
+    }
+    if (i < chunk.length) out.push(chunk.slice(i));
+  };
+  let last = 0, u;
+  URL_RE.lastIndex = 0;
+  while ((u = URL_RE.exec(text))) {
+    let link = u[0], tail = "";
+    // punctuation right after a link belongs to the sentence, not the address
+    const t = link.match(/[.,!?;:'")\]]+$/);
+    if (t) { tail = t[0]; link = link.slice(0, -tail.length); }
+    if (!/^(https?:\/\/|www\.)\S+/i.test(link) || link.length < 8) continue;
+    mentions(text.slice(last, u.index));
+    out.push(el("a", { className: "link", href: /^www\./i.test(link) ? "https://" + link : link, textContent: link, target: "_blank", rel: "noopener noreferrer",
+      onclick: e => { e.stopPropagation(); if (held) e.preventDefault(); } }));
+    last = u.index + link.length;
+    URL_RE.lastIndex = last;
   }
-  if (i < text.length) out.push(text.slice(i));
+  mentions(text.slice(last));
   return out;
 }
 

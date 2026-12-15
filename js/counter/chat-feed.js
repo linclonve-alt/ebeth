@@ -39,18 +39,46 @@ async function postAsMember(worker,event,count){
   if(res.error)console.warn("Chat feed:",res.error.message);
   return !res.error;
 }
+/* true only if the server accepted the call (a 404 here means the SQL file has not been run yet) */
 function postByFunction(worker,event,count){
   return fetch(URL_+"/rest/v1/rpc/post_bell_event",{
     method:"POST",keepalive:true,
     headers:{"Content-Type":"application/json",apikey:KEY},
     body:JSON.stringify({p_worker:worker,p_event:event,p_count:count||null,p_room:ROOM||null})
-  }).then(r=>{if(!r.ok)console.warn("Chat feed: post_bell_event failed",r.status)});
+  }).then(r=>{if(!r.ok)console.warn("Chat feed: post_bell_event failed",r.status);return r.ok});
+}
+/* One try: the member sign-in first, then the function. true if either got the line into the chat. */
+async function attempt(it){
+  try{if(await postAsMember(it.worker,it.event,it.count))return true}catch(e){console.warn("Chat feed:",e)}
+  try{return await postByFunction(it.worker,it.event,it.count)}catch(e){return false}
+}
+/* Lines that could not be sent (offline, chat database asleep, ...) wait here and are retried, so a
+   worker's "timed in" is not lost just because the first try failed. Lines older than 2 hours are dropped. */
+const Q_KEY="bellCounter.chatQueue",MAX_AGE=2*3600e3;
+let queue=[];try{queue=JSON.parse(localStorage.getItem(Q_KEY)||"[]")}catch(e){}
+function saveQ(){try{localStorage.setItem(Q_KEY,JSON.stringify(queue.slice(-50)))}catch(e){}}
+let flushing=false;
+async function flush(){
+  if(flushing||!queue.length)return;
+  flushing=true;
+  try{
+    queue=queue.filter(it=>Date.now()-it.at<MAX_AGE);
+    while(queue.length){
+      if(!(await attempt(queue[0])))break;
+      queue.shift();
+    }
+  }finally{saveQ();flushing=false}
 }
 async function post(worker,event,count){
   if(!worker)return;
-  try{if(await postAsMember(worker,event,count))return}catch(e){console.warn("Chat feed:",e)}
-  try{await postByFunction(worker,event,count)}catch(e){}
+  queue.push({worker,event,count:count||null,at:Date.now(),id:crypto.randomUUID()});
+  saveQ();
+  flush();
 }
+addEventListener("online",flush);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)flush()});
+setInterval(flush,30000);
+setTimeout(flush,1500);
 window.ChatFeed={
   clock(worker,kind){post(worker,kind)},
   /* was/now: the day's count before and after this tap; bonusNo: 0, or which bonus (1st, 2nd...) was just reached */

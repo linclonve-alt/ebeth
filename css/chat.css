@@ -46,7 +46,7 @@ header b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
 .acts button{font-size:12px;padding:3px 10px}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px}
 #text{flex:1;min-width:0;border:0;background:var(--soft);color:var(--ink);border-radius:20px;padding:8px 14px;font:inherit;font-size:16px;line-height:1.4;resize:none;field-sizing:content;max-height:110px}
-#pic,#emo{background:none;padding:6px;font-size:20px}
+#pic,#attach,#emo{background:none;padding:6px;font-size:20px}
 #send{background:var(--blue);color:var(--accent-ink);font-weight:600}
 #tag{max-width:96px;padding:8px}
 #emojis{display:flex;flex-wrap:wrap;width:100%;max-height:140px;overflow:auto}
@@ -193,3 +193,12 @@ dialog textarea{border:0;background:var(--soft);color:var(--ink);border-radius:1
 #chat .sysmsg{align-self:center;margin:6px 0;padding:3px 12px;border-radius:12px;background:var(--soft);text-align:center;max-width:90%}
 #chat .sysmsg small{font-size:12px}
 #settings .av{display:inline-grid;place-items:center;flex:none;border-radius:50%;color:#fff;font-weight:600}
+
+#chat .bubble a.link{color:inherit;text-decoration:underline;text-underline-offset:2px;font-weight:500}
+#chat .bubble a.link:hover{opacity:.8}
+#chat .file{display:flex;align-items:center;gap:10px;max-width:min(280px,100%);padding:10px 12px;border-radius:18px;background:var(--soft);color:var(--ink);text-decoration:none;border:1px solid var(--line)}
+#chat .me .file{background:var(--blue);color:var(--accent-ink);border-color:transparent}
+#chat .file .ficon{font-size:26px;line-height:1}
+#chat .file .fmeta{display:flex;flex-direction:column;min-width:0}
+#chat .file .fmeta b{font-weight:600;overflow-wrap:anywhere;word-break:break-word}
+#chat .file .fmeta small{opacity:.75}
