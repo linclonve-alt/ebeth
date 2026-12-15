@@ -271,6 +271,7 @@ $("countForm").addEventListener("submit",e=>{
   $("label").textContent="Count set to "+n;
   enqueue({kind:"task",args:{p_delta:0,p_set_to:n,p_source:"manual",p_heard:null}});
   const got=bonusesToday()-had;
+  if(window.ChatFeed)ChatFeed.tasks(st.name,st.day,prev,n,got>0?bonusesEver():0);
   if(got>0)celebrate(got);else if(got<0)closeBonus();
 });
 
@@ -486,12 +487,14 @@ async function addToDay(fn,args){
   if(!sb){m.textContent="Not connected.";return}
   await pump();
   if(outbox.pendingRpc()){m.textContent="Still saving. Try again shortly.";return}
-  const had=bonusesEver(),day=selDay;
+  const had=bonusesEver(),day=selDay,wasCount=st.count;
   const r=await callRpc(fn,Object.assign({p_worker:st.name,p_day:selDay},args));
   if(r.error){m.textContent=r.error.message;return}
   lastAdd=0;
   await refreshToday();await loadBalance();loadMonth();loadDay(selDay);
-  const got=bonusesEver()-had;if(fn==="record_task"&&got>0)celebrate(got,day);
+  const got=bonusesEver()-had;
+  if(fn==="record_task"&&day===st.day&&window.ChatFeed)ChatFeed.tasks(st.name,day,wasCount,st.count,got>0?bonusesEver():0);
+  if(fn==="record_task"&&got>0)celebrate(got,day);
 }
 $("addCountBtn").addEventListener("click",()=>{
   const v=$("addCount").value,n=Number(v);

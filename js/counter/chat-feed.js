@@ -39,18 +39,23 @@ async function postAsMember(worker,event,count){
   if(res.error)console.warn("Chat feed:",res.error.message);
   return !res.error;
 }
-/* true only if the server accepted the call (a 404 here means the SQL file has not been run yet) */
+/* "ok" if the server accepted the call, "drop" if it refused this exact line for good (a bad request),
+   "retry" for anything that may work later (offline, server asleep, a 404 because the SQL file has not been run yet) */
 function postByFunction(worker,event,count){
   return fetch(URL_+"/rest/v1/rpc/post_bell_event",{
     method:"POST",keepalive:true,
     headers:{"Content-Type":"application/json",apikey:KEY},
     body:JSON.stringify({p_worker:worker,p_event:event,p_count:count||null,p_room:ROOM||null})
-  }).then(r=>{if(!r.ok)console.warn("Chat feed: post_bell_event failed",r.status);return r.ok});
+  }).then(r=>{
+    if(r.ok)return "ok";
+    console.warn("Chat feed: post_bell_event failed",r.status);
+    return r.status===400||r.status===422?"drop":"retry";
+  });
 }
-/* One try: the member sign-in first, then the function. true if either got the line into the chat. */
+/* One try: the member sign-in first, then the function. */
 async function attempt(it){
-  try{if(await postAsMember(it.worker,it.event,it.count))return true}catch(e){console.warn("Chat feed:",e)}
-  try{return await postByFunction(it.worker,it.event,it.count)}catch(e){return false}
+  try{if(await postAsMember(it.worker,it.event,it.count))return "ok"}catch(e){console.warn("Chat feed:",e)}
+  try{return await postByFunction(it.worker,it.event,it.count)}catch(e){return "retry"}
 }
 /* Lines that could not be sent (offline, chat database asleep, ...) wait here and are retried, so a
    worker's "timed in" is not lost just because the first try failed. Lines older than 2 hours are dropped. */
@@ -64,8 +69,10 @@ async function flush(){
   try{
     queue=queue.filter(it=>Date.now()-it.at<MAX_AGE);
     while(queue.length){
-      if(!(await attempt(queue[0])))break;
-      queue.shift();
+      const r=await attempt(queue[0]);
+      if(r==="retry")break;   /* probably offline: keep everything, in order, and try again soon */
+      queue.shift();          /* "ok" is done; "drop" is a line the server will never take, so don't let it block the rest */
+      saveQ();
     }
   }finally{saveQ();flushing=false}
 }
@@ -83,9 +90,13 @@ window.ChatFeed={
   clock(worker,kind){post(worker,kind)},
   /* was/now: the day's count before and after this tap; bonusNo: 0, or which bonus (1st, 2nd...) was just reached */
   tasks(worker,day,was,now,bonusNo){
-    if(bonusNo){if(once(worker+"|bonus"+bonusNo))post(worker,"bonus");return}
-    const hit=Math.floor(now/100)>Math.floor(was/100)?Math.floor(now/100)*100:0;
-    if(hit&&once(worker+"|"+day+"|"+hit))post(worker,"milestone",hit);
+    if(!worker||!(now>was))return;
+    /* every 100th task crossed. Typing in a bigger number (0 -> 350) crosses 100, 200 and 300: say only the highest. */
+    let hit=0;
+    for(let h=Math.floor(was/100)+1;h<=Math.floor(now/100);h++)if(once(worker+"|"+day+"|"+h*100))hit=h*100;
+    /* the bonus gets its own line, keyed by day so a miscounted "Nth bonus" can't silence it. The 600 line would repeat it. */
+    if(bonusNo&&once(worker+"|"+day+"|bonus|"+bonusNo)){post(worker,"bonus");if(hit%600===0)hit=0}
+    if(hit)post(worker,"milestone",hit);
   }
 };
 })();
