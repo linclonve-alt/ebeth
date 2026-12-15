@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#3358d4">
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/site.css">
-<link rel="stylesheet" href="css/chat.css?v=15">
+<link rel="stylesheet" href="css/chat.css?v=16">
 </head>
 <body class="layout-app chat" data-nav="chat">
 <script src="js/shell.js?v=3"></script>
@@ -27,6 +27,8 @@
   <symbol id="c-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/></symbol>
   <symbol id="c-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 9.8"/></symbol>
   <symbol id="c-undo" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-6.7L3 9"/></symbol>
+  <symbol id="c-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/></symbol>
+  <symbol id="c-tree" viewBox="0 0 24 24"><path d="m12 3-5 7h2.5L5 17h14l-4.5-7H17zM12 17v4"/></symbol>
   <symbol id="c-pin" viewBox="0 0 24 24"><path d="M12 17v5M8 3h8l-1 6 3 4H6l3-4z"/></symbol>
   <symbol id="c-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
   <symbol id="c-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
@@ -75,6 +77,7 @@
     <div class="head-text"><b id="title"># General</b><small id="sub"></small></div>
     <div class="head-actions">
       <button id="archive" type="button" aria-label="Archive this topic" title="Archive this topic" hidden><svg class="ic" aria-hidden="true"><use href="#c-archive"/></svg></button>
+      <button id="xmas" type="button" aria-label="Christmas theme" title="Christmas theme" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#c-tree"/></svg></button>
       <button id="bell" type="button" aria-label="Turn on notifications" title="Turn on notifications"><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg></button>
       <button id="copy" type="button" aria-label="Copy room link" title="Copy room link"><svg class="ic" aria-hidden="true"><use href="#i-link"/></svg></button>
       <button id="gear" type="button" aria-label="Chat settings" title="Chat settings"><svg class="ic" aria-hidden="true"><use href="#c-gear"/></svg></button>
@@ -131,6 +134,6 @@
 <div id="toast" hidden role="status"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat-v10.js?v=17"></script>
+<script src="js/chat-v10.js?v=18"></script>
 </body>
 </html>

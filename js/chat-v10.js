@@ -102,6 +102,7 @@ async function start() {
   hasSolved = !(await db.from("messages").select("solved,solved_why").limit(1)).error;
   hasArchive = !(await db.from("topics").select("archived").limit(1)).error;
   hasAvatar = !(await db.from("members").select("avatar").limit(1)).error;
+  hasXmas = !(await db.from("room_settings").select("christmas").limit(1)).error;
   connect();
   syncPresence();
   refresh();
@@ -158,6 +159,7 @@ async function refresh() {
   adminError = adm.error?.message || "";
   mentionList = (mentionRows.data || []).filter(mentionsMe);
   const rx = await db.from("reactions").select("*").eq("room", room);
+  const look = hasXmas ? await db.from("room_settings").select("christmas").eq("room", room) : null;
   const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
   const pics = paths.filter(p => !isFile(p)), docs = paths.filter(isFile);
   if (pics.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(pics, 86400))) signed[s.path] = s.signedUrl;
@@ -167,6 +169,7 @@ async function refresh() {
     if (r.data) signed[p] = r.data.signedUrl;
   }));
   if (n !== seq) return;
+  if (look && !look.error) applyXmas(!!look.data[0]?.christmas);
   // Bell-counter updates ("ara timed in") are posted under an admin's uid; show them as plain status lines instead.
   for (const m of [...ms, ...last]) if (m.system || (!m.image && window.BELL_LINE.test(m.body))) { m.system = true; m.uid = "system"; }
   topicNames = Object.fromEntries(tp.map(x => [x.id, x.name]));
@@ -251,6 +254,13 @@ function startReply(m) {
   $("text").focus();
 }
 function cancelReply() { replying = null; replyBar.hidden = true; }
+function copyText(m) {
+  navigator.clipboard.writeText(m.body).then(() => toast("Message copied"), () => toast("Couldn't copy. Allow clipboard access and try again."));
+}
+async function togglePin(m) {
+  await ok(db.from("messages").update({ pinned: !m.pinned }).eq("id", m.id));
+  m.pinned = !m.pinned; render(); ping();
+}
 function jumpTo(id) {
   const row = $(id);
   if (!row) return;
@@ -265,7 +275,8 @@ function showPanel(m, bubble) {
     el("div", {}, ...FACES.map(([e, label]) => item(e, label, () => react(m, e)))),
     el("div", { className: "more" },
       topic !== SOLVED && row("c-reply", "Reply", () => startReply(m)),
-      topic !== SOLVED && isAdmin() && row("c-pin", m.pinned ? "Unpin" : "Pin", async () => { await ok(db.from("messages").update({ pinned: !m.pinned }).eq("id", m.id)); ping(); }),
+      m.body && row("c-copy", "Copy", () => copyText(m)),
+      topic !== SOLVED && isAdmin() && !pending.has(m.id) && row("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
       hasSolved && isAdmin() && topic !== SOLVED && !pending.has(m.id) && row("c-check", "Mark as solved", () => setSolved(m, true)),
       topic === SOLVED && isAdmin() && row("c-undo", "Reopen", () => setSolved(m, false)),
       m.uid === me && row("c-trash", "Unsend for everyone", () => unsend(m), "danger")));
@@ -328,6 +339,48 @@ function holdable(target, m) {
   return target;
 }
 
+// Phones: swipe a message to the right to reply to it. Up and down still scrolls the list.
+function swipeable(row, m) {
+  const PULL = 56; // how far to drag before letting go counts as a reply
+  const hint = el("span", { className: "swipe-hint" }, icon("c-reply"));
+  row.prepend(hint);
+  let x = 0, y = 0, dx = 0, state = null; // null: idle, "wait": not sure yet, "swipe": following the finger
+  const reset = () => {
+    state = null; dx = 0;
+    row.classList.remove("swiping", "armed");
+    row.style.removeProperty("--dx");
+  };
+  row.addEventListener("touchstart", e => {
+    reset();
+    if (e.touches.length === 1) { x = e.touches[0].clientX; y = e.touches[0].clientY; state = "wait"; }
+  }, { passive: true });
+  row.addEventListener("touchmove", e => {
+    if (!state || held) return;
+    const mx = e.touches[0].clientX - x, my = e.touches[0].clientY - y;
+    if (state === "wait") {
+      if (Math.hypot(mx, my) < 10) return;
+      if (mx <= Math.abs(my) * 1.3) { state = null; return; } // scrolling, or swiping left
+      state = "swipe";
+      row.classList.add("swiping");
+    }
+    if (e.cancelable) e.preventDefault();
+    dx = Math.max(0, Math.min(mx, 80));
+    row.style.setProperty("--dx", dx + "px");
+    const armed = dx >= PULL;
+    if (armed && !row.classList.contains("armed")) navigator.vibrate?.(10);
+    row.classList.toggle("armed", armed);
+  }, { passive: false });
+  row.addEventListener("touchend", e => {
+    if (state === "swipe") {
+      if (e.cancelable) e.preventDefault(); // a swipe is not also a tap
+      held = true;
+      if (dx >= PULL) startReply(m);
+    }
+    reset();
+  });
+  row.addEventListener("touchcancel", reset);
+}
+
 function render() {
   if (replying && replying.topic !== topic) cancelReply();
   const list = $("list"), bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80, top = list.scrollTop;
@@ -386,13 +439,16 @@ function render() {
       const line = el("div", { className: "line" }, content,
         !sending && el("div", { className: "tools" }, tool("c-smile", "React", () => showPanel(m, content)),
           !inSolved && tool("c-reply", "Reply", () => startReply(m)),
+          m.body && tool("c-copy", "Copy", () => copyText(m)),
+          !inSolved && isAdmin() && tool("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
           !inSolved && hasSolved && isAdmin() && tool("c-check", "Mark as solved", () => setSolved(m, true)),
-          inSolved && isAdmin() && tool("c-undo", "Reopen", () => setSolved(m, false))));
+          inSolved && isAdmin() && tool("c-undo", "Reopen", () => setSolved(m, false)),
+          mine && tool("c-trash", "Unsend for everyone", () => unsend(m))));
       const faces = [...new Set(mineR.map(r => r.emoji))].join("");
       const row = el("div", { id: m.id, className: ["msg", mine && "me", first && "first", showMeta && "last", mentionsMe(m) && "mentioned", m.id === openId && "open", sending && "sending", !node && "enter"].filter(Boolean).join(" "),
         onclick: () => { if (held) return; openId = openId === m.id ? null : m.id; render(); },
         onanimationend: e => e.currentTarget.classList.remove("enter") },
-        first && !mine ? avatar(who, m.uid) : el("span", { className: "gap" }),
+        first ? avatar(who, m.uid) : el("span", { className: "gap" }),
         el("div", { className: "col" },
           first && !mine && el("small", { textContent: who + (admins.includes(m.uid) ? " · admin" : "") }),
           inSolved && el("span", { className: "tag solved" }, icon("c-check"), "From # " + (topicNames[m.topic] || "General")),
@@ -404,6 +460,7 @@ function render() {
             el("b", { textContent: "How it was solved" }), el("p", { textContent: m.solved_how || "—" })),
           faces && el("button", { type: "button", className: "reacts", textContent: faces + " " + mineR.length, title: "See who reacted", onclick: e => { e.stopPropagation(); showReactors(m, e.currentTarget); } }),
           el("small", { className: "meta", textContent: info })));
+      if (!inSolved && !sending) swipeable(row, m);
       node = { sig, row, time: gap && el("small", { className: "time", textContent: when }) };
       nodes.set(m.id, node);
     }
@@ -524,6 +581,30 @@ $("settings").onclose = later;
 
 window.chatDb = db; // the top bar's unread counter shares this connection (see shell.js)
 addEventListener("unread", () => renderTopics());
+
+/* ---------- Christmas theme ---------- */
+// One setting per room (room_settings table), so switching it changes the chat for everyone.
+let hasXmas = false, xmas = false;
+function applyXmas(on) {
+  xmas = on;
+  document.body.classList.toggle("xmas", on);
+  $("xmas").setAttribute("aria-pressed", on);
+  $("xmas").title = $("xmas").ariaLabel = on ? "Turn off the Christmas theme for everyone" : "Turn on the Christmas theme for everyone";
+  try { localStorage.setItem("chatXmas:" + room, on ? "on" : "off"); } catch (e) {}
+}
+async function toggleXmas() {
+  if (!me) return toast("Still signing in. Try again in a moment.");
+  if (!hasXmas) return toast("To use the Christmas theme, run supabase/christmas-theme.sql in Supabase, then reload.");
+  const on = !xmas;
+  applyXmas(on);
+  try {
+    await ok(db.from("room_settings").upsert({ room, christmas: on }, { onConflict: "room" }));
+    toast("Christmas theme " + (on ? "on" : "off") + " for everyone");
+  } catch (e) { applyXmas(!on); }
+  ping();
+}
+$("xmas").onclick = toggleXmas;
+try { applyXmas(localStorage.getItem("chatXmas:" + room) === "on"); } catch (e) {} // no flash of the plain theme on reload
 
 /* ---------- Sound, notifications and admins ---------- */
 // Public half of the Web Push key. The private half lives only in the Supabase function's secrets.
@@ -668,7 +749,8 @@ function renderSettings() {
   $("notify").replaceChildren(
     toggle("Notifications", pushHint, state === "on", async () => { await (state === "on" ? disablePush() : enablePush()); renderSettings(); }),
     toggle("Sound", soundOn ? "On" : "Off", soundOn, () => { soundOn = !soundOn; store.set("chatSound", soundOn ? "on" : "off"); ding(); renderSettings(); },
-      btn("Test", () => { const was = soundOn; soundOn = true; ding(); soundOn = was; }, { className: "small" })));
+      btn("Test", () => { const was = soundOn; soundOn = true; ding(); soundOn = was; }, { className: "small" })),
+    toggle("Christmas theme", hasXmas ? "Changes the chat for everyone" : "Needs supabase/christmas-theme.sql", xmas, async () => { await toggleXmas(); renderSettings(); }));
 
   const sorted = [...members].sort((a, b) => admins.includes(b.uid) - admins.includes(a.uid) || a.name.localeCompare(b.name));
   const names = [...new Set(sorted.filter(x => admins.includes(x.uid)).map(x => x.name))];

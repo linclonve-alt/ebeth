@@ -24,6 +24,7 @@ The SQL in step 1 already calls this function on every new message.
 The public key is in `js/chat-v10.js`; the private key is only in `supabase/functions/send-push/index.ts`. Don't copy the private key into any page.
 
 ## 3. Using it
+* Christmas theme: run `supabase/christmas-theme.sql` once in the SQL Editor. Then anyone in the room can switch it with the tree button in the chat header (or gear, "Christmas theme"). It changes for everyone and adds Santa hats to profile circles.
 * Upload the whole site (including `sw.js`, `manifest.webmanifest`, `icon-*.png`).
 * Tap the bell in the chat header and allow notifications.
 * iPhone/iPad: open the invite link in Safari, Share, Add to Home Screen, open the chat from that icon, then tap the bell.

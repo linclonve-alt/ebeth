@@ -162,7 +162,7 @@ body.layout-app{
 #chat .me .line{flex-direction:row-reverse}
 #chat .tools{display:flex;flex:none;gap:1px;opacity:0;pointer-events:none;transition:opacity .15s}
 #chat .msg:hover .tools,#chat .tools:focus-within{opacity:1;pointer-events:auto}
-#chat .tools button{display:grid;place-items:center;width:30px;height:30px;padding:0;color:var(--mute)}
+#chat .tools button{display:grid;place-items:center;width:28px;height:28px;padding:0;color:var(--mute)}
 #chat .tools button .ic{width:16px;height:16px}
 #chat .tools button:hover{background:var(--soft);color:var(--ink)}
 @media(hover:none){#chat .tools{display:none}}
@@ -312,3 +312,56 @@ progress{width:100%;accent-color:var(--blue)}
 body.kb footer{padding-bottom:8px}
 body.kb>.site-nav{display:none}
 @media(min-width:701px) and (max-width:900px){#chat aside{width:280px}}
+
+/* ---------- swipe right to reply (touch) ---------- */
+#chat .msg{position:relative;touch-action:pan-y pinch-zoom;translate:var(--dx,0) 0;transition:translate .2s var(--ease)}
+#chat .msg.swiping{transition:none}
+.swipe-hint{position:absolute;left:-40px;top:50%;translate:0 -50%;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--soft);color:var(--ink-2);opacity:0;pointer-events:none}
+#chat .swipe-hint .ic{width:16px;height:16px}
+#chat .msg.swiping .swipe-hint{opacity:.7}
+#chat .msg.armed .swipe-hint{opacity:1;background:var(--blue);color:var(--accent-ink)}
+
+/* ---------- Christmas theme (on for the whole room) ---------- */
+body.layout-app.xmas{--accent:#b3202e;--accent-hover:#941824;--accent-ink:#fff;--accent-soft:#b3202e1a;--bg:#eef5f0;--surface:#fff;--surface-2:#fff;--field:#e6efe9;--line:#d3e2d8;--flake:#86aecd}
+html[data-theme="dark"] body.layout-app.xmas{--accent:#ff7d86;--accent-hover:#ff969d;--accent-ink:#2d050a;--accent-soft:#ff7d8624;--bg:#0c1a15;--surface:#12241d;--surface-2:#182e25;--field:#1b3329;--line:#26443a;--flake:#fff}
+#chat #xmas[aria-pressed="true"]{color:#1f8a55;background:#1f8a5524}
+body.xmas #title:after{content:" 🎄"}
+body.xmas .head-ico{background:#1f8a5524;color:#1f8a55}
+
+/* string of lights under the header */
+body.xmas #chat header{padding-bottom:17px}
+body.xmas #chat header:after{content:"";position:absolute;left:0;right:0;bottom:0;height:13px;pointer-events:none;
+  background:radial-gradient(ellipse 4px 5px at 14px 6px,#e5383b 90%,#0000) 0 0/88px 12px,radial-gradient(ellipse 4px 5px at 36px 8px,#f2b84b 90%,#0000) 0 0/88px 12px,
+  radial-gradient(ellipse 4px 5px at 58px 6px,#2fa66a 90%,#0000) 0 0/88px 12px,radial-gradient(ellipse 4px 5px at 80px 8px,#4a8fe0 90%,#0000) 0 0/88px 12px,
+  linear-gradient(#2f6b4c,#2f6b4c) 0 1px/100% 1px no-repeat;
+  animation:twinkle 1.6s steps(2,jump-none) infinite}
+@keyframes twinkle{50%{filter:brightness(1.45) saturate(1.3)}}
+
+/* light snowfall behind the pointer: never blocks a tap */
+@media(min-width:701px){body.xmas #chat main{position:relative}}
+body.xmas #chat main{overflow:hidden}
+body.xmas #chat main:after{content:"";position:absolute;left:0;right:0;top:-300px;bottom:0;pointer-events:none;z-index:1;opacity:.55;
+  background:radial-gradient(circle at 23px 31px,var(--flake) 2.5px,#0000 3.0px) 0 0/311px 300px,
+  radial-gradient(circle at 197px 118px,var(--flake) 1.5px,#0000 2.0px) 0 0/311px 300px,
+  radial-gradient(circle at 104px 231px,var(--flake) 2px,#0000 2.5px) 0 0/311px 300px,
+  radial-gradient(circle at 150px 64px,var(--flake) 1.5px,#0000 2.0px) 0 0/233px 300px,
+  radial-gradient(circle at 61px 172px,var(--flake) 1px,#0000 1.5px) 0 0/233px 300px,
+  radial-gradient(circle at 204px 268px,var(--flake) 2px,#0000 2.5px) 0 0/233px 300px,
+  radial-gradient(circle at 88px 14px,var(--flake) 1px,#0000 1.5px) 0 0/167px 300px,
+  radial-gradient(circle at 12px 139px,var(--flake) 2px,#0000 2.5px) 0 0/167px 300px,
+  radial-gradient(circle at 131px 205px,var(--flake) 1px,#0000 1.5px) 0 0/167px 300px;
+  animation:snow 14s linear infinite}
+@keyframes snow{to{transform:translateY(300px)}}
+@media(prefers-reduced-motion:reduce){body.xmas #chat main:after{display:none}}
+
+/* Santa hat, tilted to one side, on every profile circle */
+body.xmas .av{position:relative;overflow:visible}
+body.xmas .av:after{content:"";position:absolute;width:80%;height:70%;right:-22%;top:-34%;rotate:24deg;pointer-events:none;
+  background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2056%22%3E%3Cpath%20d%3D%22M10%2042C13%2022%2024%206%2037%207c11%201%2019%2010%2021%2024l-8%202c-2-7-5-11-9-12%204%206%207%2013%208%2021z%22%20fill%3D%22%23d42a35%22/%3E%3Cpath%20d%3D%22M41%2021c4%206%207%2013%208%2021l-9%201c2-8%202-15%201-22z%22%20fill%3D%22%23a81d2a%22/%3E%3Crect%20x%3D%225%22%20y%3D%2239%22%20width%3D%2250%22%20height%3D%2213%22%20rx%3D%226.5%22%20fill%3D%22%23fff%22%20stroke%3D%22%23c9d3dd%22%20stroke-width%3D%221.5%22/%3E%3Ccircle%20cx%3D%2254%22%20cy%3D%2234%22%20r%3D%228%22%20fill%3D%22%23fff%22%20stroke%3D%22%23c9d3dd%22%20stroke-width%3D%221.5%22/%3E%3C/svg%3E") center/contain no-repeat;filter:drop-shadow(0 1px 1px #0005)}
+body.xmas #chat .msg.me>.av{display:inline-grid}
+body.xmas #chat .msg.me>.gap{display:block}
+body.xmas #chat .msg.first{margin-top:16px}
+/* room for the hats inside the boxes that scroll */
+body.xmas #online{padding-top:12px}
+body.xmas .person:after{top:41px}
+body.xmas #people,body.xmas .reactors{padding-top:12px;padding-right:8px}
