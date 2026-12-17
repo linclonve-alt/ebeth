@@ -306,6 +306,7 @@ function startEdit(m) {
   if (!editing) draft = $("text").value;
   cancelReply();
   editing = m;
+  addMenu(false);
   replyBar.replaceChildren(el("div", {}, el("b", { textContent: "Editing message" }), el("small", { textContent: snippet(m) })),
     el("button", { type: "button", ariaLabel: "Cancel edit", onclick: cancelEdit }, icon("c-x")));
   replyBar.hidden = false;
@@ -528,7 +529,7 @@ function render() {
         !sending && el("div", { className: "tools" }, tool("c-smile", "React", () => showPanel(m, content)),
           !inSolved && tool("c-reply", "Reply", () => startReply(m)),
           m.body && tool("c-copy", "Copy", () => copyText(m)),
-          canEdit(m) && tool("i-pen", "Edit", () => startEdit(m)),
+          canEdit(m) && Object.assign(tool("i-pen", "Edit", () => startEdit(m)), { className: "edit" }),
           !inSolved && isAdmin() && tool("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
           !inSolved && hasSolved && isAdmin() && tool("c-check", "Mark as solved", () => setSolved(m, true)),
           inSolved && isAdmin() && tool("c-undo", "Reopen", () => setSolved(m, false)),
@@ -663,7 +664,20 @@ $("file").onchange = async () => {
   try { await post({ image: path, body }, async () => ok(db.storage.from("chat").upload(path, await shrink(file)))); }
   catch { $("text").value = body || ""; }
 };
-$("attach").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : editing ? toast("Finish or cancel your edit first.") : $("doc").click();
+function addMenu(open) {
+  $("addMenu").hidden = !open;
+  $("plus").setAttribute("aria-expanded", open);
+}
+$("plus").onclick = () => {
+  if (topic === SOLVED) return toast("Solved Cases is read-only.");
+  if (editing) return toast("Finish or cancel your edit first.");
+  addMenu($("addMenu").hidden);
+  if (!$("addMenu").hidden) $("attach").focus({ preventScroll: true });
+};
+$("attach").onclick = () => { addMenu(false); $("doc").click(); };
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#addMenu, #plus")) addMenu(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("addMenu").hidden) { addMenu(false); $("plus").focus(); } });
+$("addMenu").addEventListener("focusout", e => { if (e.relatedTarget && e.relatedTarget !== $("plus")) addMenu(false); });
 $("doc").onchange = async () => {
   const file = $("doc").files[0];
   $("doc").value = "";
