@@ -115,10 +115,19 @@ function connect() {
   connected = false;
   const f = { schema: "public", filter: "room=eq." + room };
   const ch = channel = db.channel("room:" + room, { config: { presence: { key: me } } });
-  for (const table of ["messages", "topics", "members", "cursors"])
-    for (const event of ["INSERT", "UPDATE"]) ch.on("postgres_changes", { ...f, table, event }, later);
-  ch.on("postgres_changes", { schema: "public", table: "messages", event: "DELETE" }, later)
+  for (const event of ["INSERT", "UPDATE"]) {
+    ch.on("postgres_changes", { ...f, table: "messages", event }, e => { if (event === "INSERT") showIncoming(e.new); later(); });
+    ch.on("postgres_changes", { ...f, table: "topics", event }, later);
+    // "Seen" and "Delivered" updates are frequent and tiny: apply them in place, no reload.
+    for (const table of ["members", "cursors"]) ch.on("postgres_changes", { ...f, table, event }, e => applyRow(table, e.new));
+  }
+  ch.on("postgres_changes", { schema: "public", table: "messages", event: "DELETE" }, e => { dropMessage(e.old?.id); later(); })
     .on("broadcast", { event: "changed" }, later)
+    .on("broadcast", { event: "row" }, ({ payload: p }) => {
+      // Only read markers are accepted from other browsers; everything else comes from the database.
+      if (p?.table === "cursors") applyRow("cursors", { topic: p.row.topic, uid: p.row.uid, seen_at: p.row.seen_at });
+      else if (p?.table === "members") applyRow("members", { uid: p.row.uid, delivered_at: p.row.delivered_at });
+    })
     .on("presence", { event: "sync" }, () => { if (ch === channel) syncPresence(); })
     .subscribe(status => {
       if (ch !== channel) return;
@@ -133,33 +142,76 @@ function connect() {
 // Tell everyone else in the room to reload, without waiting on database events.
 function ping() { if (connected) channel?.send({ type: "broadcast", event: "changed", payload: {} }); later(); }
 // Backup refresh: fast while the socket is down, slow when realtime is working.
-(function poll() { if (me && !document.hidden) later(); setTimeout(poll, connected ? 15000 : 5000); })();
-function later() { clearTimeout(timer); timer = setTimeout(() => refresh().catch(() => {}), 200); }
+(function poll() { if (me && !document.hidden) later(); setTimeout(poll, connected ? 30000 : 5000); })();
+// Group bursts of events into one reload. The timer is not pushed back by new events, so a busy room still updates.
+function later() { if (!timer) timer = setTimeout(() => { timer = 0; refresh().catch(() => {}); }, 150); }
+
+// Changes are drawn at most once per screen frame.
+let frame = 0, msgsTopic;
+function renderSoon() { if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (msgsTopic === topic) render(); }); }
+function applyRow(table, row) {
+  if (!row?.uid) return;
+  if (table === "cursors") {
+    const i = cursors.findIndex(c => c.uid === row.uid && c.topic === row.topic);
+    if (i < 0) cursors.push(row); else cursors[i] = { ...cursors[i], ...row };
+  } else {
+    const x = members.find(m => m.uid === row.uid);
+    if (!x) return later(); // someone new
+    const changed = ("name" in row && row.name !== x.name) || ("avatar" in row && row.avatar !== x.avatar);
+    Object.assign(x, row);
+    if (changed) later(); // needs a new photo link or admin list
+  }
+  renderSoon();
+}
+// Show a new text message right away; the reload that follows fills in the rest.
+function showIncoming(row) {
+  if (!row?.id || row.image || row.solved || row.uid === me || row.topic !== topic || msgsTopic !== topic || msgs.some(m => m.id === row.id)) return;
+  const bell = row.system || window.BELL_LINE.test(row.body);
+  pending.set(row.id, { ...row, ...(bell && { system: true, uid: "system" }), sent: true });
+  renderSoon();
+}
+function dropMessage(id) {
+  if (!id) return;
+  pending.delete(id); msgs = msgs.filter(m => m.id !== id); renderSoon();
+}
 // Coming back to the app (unlock, tab switch, wifi back) must reconnect and re-read right away.
 function wake() { if (!me) return; if (!connected) connect(); else channel?.track({ name: myName, uid: me }); later(); }
 addEventListener("focus", wake); addEventListener("pageshow", wake); addEventListener("online", wake);
 
-async function refresh() {
+// One reload at a time. Before, each new event threw away the reload already running,
+// so on a slow connection the screen could stay behind for a long time.
+let loading = null, loadingTopic, queued = null;
+function refresh() {
+  if (loading && loadingTopic === topic) return queued ||= loading.catch(() => {}).then(() => { queued = null; return refresh(); });
+  loadingTopic = topic;
+  let stop;
+  const run = loading = Promise.race([load(), new Promise((_, rej) => stop = setTimeout(() => rej(new Error("Reload timed out")), 15000))])
+    .finally(() => { clearTimeout(stop); if (loading === run) loading = null; });
+  return run;
+}
+let depth = null; // { topic, n }: load further back after jumping to an old search result
+async function load() {
   const n = ++seq, t = topic;
+  if (depth && depth.topic !== t) depth = null;
   const from = table => db.from(table).select("*").eq("room", room);
   // Solved messages leave their topic and live in "Solved Cases" (skipped if the solved SQL hasn't been run yet).
   const live = q => hasSolved ? q.eq("solved", false) : q;
-  const [tp, mb, cs, ms, pins, last, adm, mentionRows, solvedRows] = await Promise.all([
+  const [tp, mb, cs, ms, pins, last, adm, mentionRows, solvedRows, rx, look] = await Promise.all([
     ok(from("topics").order("created_at")), ok(from("members")), ok(from("cursors")),
     t === SOLVED ? ok(from("messages").eq("solved", true).order("solved_at", { ascending: false }).limit(200))
-      : ok(from("messages").eq("topic", t).order("created_at", { ascending: false }).limit(200)),
+      : ok(from("messages").eq("topic", t).order("created_at", { ascending: false }).limit(depth?.n || 200)),
     t === SOLVED ? Promise.resolve([]) : ok(live(from("messages").eq("topic", t).eq("pinned", true)).order("created_at")),
     ok(live(from("messages")).order("created_at", { ascending: false }).limit(1)),
     from("room_admins"),
     live(db.from("messages").select("id,topic,uid,name,body,created_at").eq("room", room).neq("uid", me).ilike("body", "%@%")).order("created_at", { ascending: false }).limit(50),
-    hasSolved ? db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("solved", true) : Promise.resolve({})]);
+    hasSolved ? db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("solved", true) : Promise.resolve({}),
+    db.from("reactions").select("*").eq("room", room),
+    hasXmas ? db.from("room_settings").select("christmas").eq("room", room) : null]);
   solvedCount = solvedRows.count || 0;
   // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
   admins = (adm.data || []).map(a => a.uid);
   adminError = adm.error?.message || "";
   mentionList = (mentionRows.data || []).filter(mentionsMe);
-  const rx = await db.from("reactions").select("*").eq("room", room);
-  const look = hasXmas ? await db.from("room_settings").select("christmas").eq("room", room) : null;
   const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
   const pics = paths.filter(p => !isFile(p)), docs = paths.filter(isFile);
   if (pics.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(pics, 86400))) signed[s.path] = s.signedUrl;
@@ -168,12 +220,13 @@ async function refresh() {
     const r = await db.storage.from("chat").createSignedUrl(p, 86400, { download: fileName(p) });
     if (r.data) signed[p] = r.data.signedUrl;
   }));
-  if (n !== seq) return;
+  if (n !== seq || t !== topic) return;
   if (look && !look.error) applyXmas(!!look.data[0]?.christmas);
   // Bell-counter updates ("ara timed in") are posted under an admin's uid; show them as plain status lines instead.
   for (const m of [...ms, ...last]) if (m.system || (!m.image && window.BELL_LINE.test(m.body))) { m.system = true; m.uid = "system"; }
   topicNames = Object.fromEntries(tp.map(x => [x.id, x.name]));
-  reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse();
+  reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse(); msgsTopic = t;
+  for (const m of msgs) pending.delete(m.id); // confirmed by the database
   topicList = tp;
   $("title").textContent = topic === SOLVED ? "✅ Solved Cases" : "# " + (tp.find(x => x.id === topic)?.name || "General");
   $("pins").replaceChildren(...pins.map(p => el("div", { className: "pin", onclick: () => jumpTo(p.id) }, icon("c-pin"), el("span", { textContent: p.name + ": " + (p.body || attached(p).replace(/^\S+ /, "") || "Photo") }))));
@@ -222,7 +275,8 @@ document.body.append(panel, viewer);
 viewer.onclick = e => { if (e.target.tagName !== "IMG") viewer.hidden = true; };
 document.addEventListener("keydown", e => { if (e.key === "Escape") viewer.hidden = panel.hidden = true; });
 document.addEventListener("pointerdown", e => { held = false; if (!panel.contains(e.target)) panel.hidden = true; });
-$("list").addEventListener("scroll", () => panel.hidden = true);
+let atBottom = true; // kept up to date so a late photo never yanks you down while reading older messages
+$("list").addEventListener("scroll", () => { const l = $("list"); atBottom = l.scrollHeight - l.scrollTop - l.clientHeight < 80; panel.hidden = true; }, { passive: true });
 
 async function react(m, emoji) {
   const old = reactions.find(r => r.message_id === m.id && r.uid === me);
@@ -246,7 +300,39 @@ const isFile = p => !!p && p.split("/").pop().includes("__");
 const fileName = p => { const n = p.split("/").pop(); return n.slice(n.indexOf("__") + 2); };
 const attached = m => m.image ? (isFile(m.image) ? "📎 " + fileName(m.image) : "📷 Photo") : "";
 const snippet = m => (m.body || attached(m) || "📷 Photo").slice(0, 80);
+let editing = null, draft = "";
+const canEdit = m => m.uid === me && !m.system && !m.solved && topic !== SOLVED && !(pending.has(m.id) && !pending.get(m.id).sent);
+function startEdit(m) {
+  if (!editing) draft = $("text").value;
+  cancelReply();
+  editing = m;
+  replyBar.replaceChildren(el("div", {}, el("b", { textContent: "Editing message" }), el("small", { textContent: snippet(m) })),
+    el("button", { type: "button", ariaLabel: "Cancel edit", onclick: cancelEdit }, icon("c-x")));
+  replyBar.hidden = false;
+  $("text").value = m.body || "";
+  $("text").focus();
+  $("text").setSelectionRange($("text").value.length, $("text").value.length);
+}
+function cancelEdit() {
+  if (!editing) return;
+  editing = null; replyBar.hidden = true;
+  $("text").value = draft; draft = "";
+}
+async function saveEdit() {
+  const m = editing, body = $("text").value.trim();
+  if (!body && !m.image) return toast("A message can't be empty. Use Unsend to delete it.");
+  mbox.hidden = true;
+  if (body === (m.body || "")) return cancelEdit();
+  cancelEdit();
+  try {
+    const changed = await ok(db.from("messages").update({ body: body || null }).eq("id", m.id).eq("uid", me).select("id"));
+    if (!changed?.length) throw toast("The database didn't allow this edit.");
+    for (const x of [...msgs, ...pending.values()]) if (x.id === m.id) x.body = body || null;
+    render(); ping();
+  } catch (e) { startEdit(m); $("text").value = body; } // keep what was typed
+}
 function startReply(m) {
+  cancelEdit();
   replying = m;
   replyBar.replaceChildren(el("div", {}, el("b", { textContent: "Replying to " + (m.uid === me ? "yourself" : nameFor(m)) }), el("small", { textContent: snippet(m) })),
     el("button", { type: "button", ariaLabel: "Cancel reply", onclick: cancelReply }, icon("c-x")));
@@ -261,10 +347,10 @@ async function togglePin(m) {
   await ok(db.from("messages").update({ pinned: !m.pinned }).eq("id", m.id));
   m.pinned = !m.pinned; render(); ping();
 }
-function jumpTo(id) {
+function jumpTo(id, behavior = "smooth") {
   const row = $(id);
   if (!row) return;
-  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  row.scrollIntoView({ block: "center", behavior });
   row.classList.add("flash");
   setTimeout(() => row.classList.remove("flash"), 1200);
 }
@@ -276,6 +362,7 @@ function showPanel(m, bubble) {
     el("div", { className: "more" },
       topic !== SOLVED && row("c-reply", "Reply", () => startReply(m)),
       m.body && row("c-copy", "Copy", () => copyText(m)),
+      canEdit(m) && row("i-pen", "Edit", () => startEdit(m)),
       topic !== SOLVED && isAdmin() && !pending.has(m.id) && row("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
       hasSolved && isAdmin() && topic !== SOLVED && !pending.has(m.id) && row("c-check", "Mark as solved", () => setSolved(m, true)),
       topic === SOLVED && isAdmin() && row("c-undo", "Reopen", () => setSolved(m, false)),
@@ -383,6 +470,7 @@ function swipeable(row, m) {
 
 function render() {
   if (replying && replying.topic !== topic) cancelReply();
+  if (editing && editing.topic !== topic) cancelEdit();
   const list = $("list"), bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80, top = list.scrollTop;
   const all = [...msgs, ...[...pending.values()].filter(p => p.topic === topic && !msgs.some(m => m.id === p.id))];
   const shown = all;
@@ -391,7 +479,7 @@ function render() {
   document.querySelector("#chat footer").hidden = inSolved;
   lockBar.hidden = !inSolved;
   const seenBy = seenMap(shown), nameKey = members.map(x => x.name + (signed[x.avatar] ? "#" : "")).join("|");
-  const stick = () => { if (bottom) list.scrollTop = list.scrollHeight; };
+  const stick = () => { if (atBottom) list.scrollTop = list.scrollHeight; };
   let prev;
   const rows = shown.flatMap(m => {
     if (m.system) {
@@ -417,7 +505,7 @@ function render() {
     const gap = !prev || at - new Date(prev.created_at) > 900000, first = gap || prev.uid !== m.uid;
     prev = m;
     const when = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    const sending = pending.has(m.id) && !msgs.some(x => x.id === m.id);
+    const sending = pending.has(m.id) && !pending.get(m.id).sent && !msgs.some(x => x.id === m.id);
     const seers = seenBy.get(m.id), showMeta = inSolved || m === lastMine || !!seers;
     const solvedBy = inSolved ? (members.find(x => x.uid === m.solved_by)?.name || "someone") : "";
     const info = inSolved ? "✅ Solved by " + solvedBy + " · " + new Date(m.solved_at || m.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
@@ -433,13 +521,14 @@ function render() {
           onclick: e => { e.stopPropagation(); if (held) e.preventDefault(); } },
           el("span", { className: "ficon" }, icon("c-file")),
           el("span", { className: "fmeta" }, el("b", { textContent: fileName(m.image) }), el("small", { textContent: "Tap to download" }))),
-        m.image && !isFile(m.image) && el("img", { className: "photo", src: signed[m.image], alt: "Shared photo", draggable: false, onload: stick, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
+        m.image && !isFile(m.image) && el("img", { className: "photo", src: signed[m.image], alt: "Shared photo", decoding: "async", draggable: false, onload: stick, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
         m.body && el("div", { className: "bubble" }, ...richText(m.body))), m);
       const tool = (ic, label, fn) => el("button", { type: "button", title: label, ariaLabel: label, onclick: e => { e.stopPropagation(); fn(); } }, icon(ic));
       const line = el("div", { className: "line" }, content,
         !sending && el("div", { className: "tools" }, tool("c-smile", "React", () => showPanel(m, content)),
           !inSolved && tool("c-reply", "Reply", () => startReply(m)),
           m.body && tool("c-copy", "Copy", () => copyText(m)),
+          canEdit(m) && tool("i-pen", "Edit", () => startEdit(m)),
           !inSolved && isAdmin() && tool("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
           !inSolved && hasSolved && isAdmin() && tool("c-check", "Mark as solved", () => setSolved(m, true)),
           inSolved && isAdmin() && tool("c-undo", "Reopen", () => setSolved(m, false)),
@@ -468,24 +557,41 @@ function render() {
   });
   if (!rows.length) rows.push(el("small", { className: "time", textContent: inSolved ? "Nothing solved yet. Mark a message as solved and it will show up here." : "No messages here yet. Post the first clue." }));
   // Only touch what changed, so photos and scrolling don't flicker.
+  // Remove outdated rows first, otherwise one changed message makes every row below it move.
+  const keep = new Set(rows);
+  for (const c of [...list.children]) if (!keep.has(c)) c.remove();
   rows.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null); });
-  while (list.children.length > rows.length) list.lastChild.remove();
   list.scrollTop = bottom ? list.scrollHeight : top;
 }
 
-let marking = false;
+let marking = false, unreadKey;
 async function markRead(newest) {
   if (marking) return;
   marking = true;
-  try { await markReadNow(newest); } finally { marking = false; window.refreshUnread?.(); }
+  let wrote = false;
+  try { wrote = await markReadNow(newest); }
+  finally {
+    marking = false;
+    // The top-bar counter runs its own queries, so only ask when something actually changed.
+    const key = newest?.id + "|" + topic;
+    if (wrote || key !== unreadKey) { unreadKey = key; window.refreshUnread?.(); }
+  }
 }
 async function markReadNow(newest) {
   const mine = members.find(x => x.uid === me);
-  if (newest && !(Date.parse(mine?.delivered_at) >= Date.parse(newest.created_at)))
-    await ok(db.from("members").upsert({ room, uid: me, name: myName, delivered_at: newest.created_at }, { onConflict: "room,uid" })), ping();
+  let wrote = false;
+  // Tell the others with a tiny message they apply in place, instead of making everyone reload.
+  const share = (table, row) => { if (connected) channel?.send({ type: "broadcast", event: "row", payload: { table, row } }); applyRow(table, row); };
+  if (newest && !(Date.parse(mine?.delivered_at) >= Date.parse(newest.created_at))) {
+    await ok(db.from("members").upsert({ room, uid: me, name: myName, delivered_at: newest.created_at }, { onConflict: "room,uid" }));
+    share("members", { uid: me, delivered_at: newest.created_at }); wrote = true;
+  }
   const latest = msgs.at(-1), cur = cursors.find(c => c.uid === me && c.topic === topic);
-  if (latest && latest.topic === topic && !document.hidden && $("list").offsetParent && !$("settings").open && !(Date.parse(cur?.seen_at) >= Date.parse(latest.created_at)))
-    await ok(db.from("cursors").upsert({ room, topic, uid: me, seen_at: latest.created_at }, { onConflict: "topic,uid" })), ping();
+  if (latest && latest.topic === topic && !document.hidden && $("list").offsetParent && !$("settings").open && !(Date.parse(cur?.seen_at) >= Date.parse(latest.created_at))) {
+    await ok(db.from("cursors").upsert({ room, topic, uid: me, seen_at: latest.created_at }, { onConflict: "topic,uid" }));
+    share("cursors", { topic, uid: me, seen_at: latest.created_at }); wrote = true;
+  }
+  return wrote;
 }
 
 let joinError = "", step = "starting";
@@ -500,10 +606,13 @@ async function post(extra, work) {
   try {
     if (work) await work();
     await ok(db.from("messages").insert(row));
+    const p = pending.get(row.id);
+    if (p) { p.sent = true; render(); } // saved: don't wait for the reload to stop saying "Sending…"
   } catch (e) { pending.delete(row.id); nodes.delete(row.id); if (answered) startReply(answered); render(); throw e; }
   ping();
 }
 async function send() {
+  if (editing) return saveEdit();
   const body = $("text").value.trim();
   if (!body) return;
   $("text").value = "";
@@ -525,9 +634,23 @@ $("text").onkeydown = e => {
     if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickMention(mItems[mIndex]); return; }
     if (e.key === "Escape") { mbox.hidden = true; return; }
   }
+  if (e.key === "Escape") { cancelEdit(); cancelReply(); return; }
   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); } // no new line left behind in the box
 };
-$("pic").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : $("file").click();
+// Camera photos are often 3 to 10 MB. Shrink them before upload so everyone loads them quickly.
+async function shrink(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file; // leave GIFs and others alone
+  try {
+    const img = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const k = Math.min(1, Math.sqrt(3e6 / (img.width * img.height))); // about 3 megapixels, so screenshots stay readable
+    const c = el("canvas", { width: Math.round(img.width * k), height: Math.round(img.height * k) }), g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", .85));
+    return blob && blob.size < file.size ? blob : file;
+  } catch (e) { return file; }
+}
+$("pic").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : editing ? toast("Finish or cancel your edit first.") : $("file").click();
 $("file").onchange = async () => {
   const file = $("file").files[0];
   $("file").value = "";
@@ -537,10 +660,10 @@ $("file").onchange = async () => {
   signed[path] = URL.createObjectURL(file);
   const body = $("text").value.trim() || null;
   $("text").value = "";
-  try { await post({ image: path, body }, () => ok(db.storage.from("chat").upload(path, file))); }
+  try { await post({ image: path, body }, async () => ok(db.storage.from("chat").upload(path, await shrink(file)))); }
   catch { $("text").value = body || ""; }
 };
-$("attach").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : $("doc").click();
+$("attach").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : editing ? toast("Finish or cancel your edit first.") : $("doc").click();
 $("doc").onchange = async () => {
   const file = $("doc").files[0];
   $("doc").value = "";
@@ -962,6 +1085,63 @@ function pickMention(n) {
 $("text").oninput = updateMention;
 $("text").onclick = updateMention;
 
+
+/* ---------- Find messages ---------- */
+// Searches the whole history (not only what's on screen). Read-only.
+let findAll = false, findTimer, findSeq = 0;
+const findInput = el("input", { type: "search", placeholder: "Find in messages", ariaLabel: "Find in messages", maxLength: 100, enterKeyHint: "search", autocomplete: "off" });
+const findScope = el("button", { type: "button", className: "find-scope", textContent: "This topic", title: "Switch where to search" });
+const findNote = el("small", { role: "status" }), findList = el("div", { className: "find-list" });
+const findBox = el("div", { className: "find-box", hidden: true },
+  el("div", { className: "find-row" }, findInput, findScope, el("button", { type: "button", className: "find-close", ariaLabel: "Close find", onclick: () => closeFind() }, icon("c-x"))),
+  findNote, findList);
+$("pins").before(findBox);
+function closeFind() { findBox.hidden = true; findSeq++; clearTimeout(findTimer); }
+function marked(text, q) {
+  const low = text.toLowerCase(), i = low.indexOf(q.toLowerCase());
+  if (i < 0) return [text.slice(0, 160)];
+  const from = Math.max(0, i - 50);
+  return [(from ? "…" : "") + text.slice(from, i), el("mark", { textContent: text.slice(i, i + q.length) }), text.slice(i + q.length, i + q.length + 100)];
+}
+async function runFind() {
+  const q = findInput.value.trim(), n = ++findSeq;
+  if (!q || !me) { findList.replaceChildren(); findNote.textContent = me ? "" : "Still signing in."; return; }
+  findNote.textContent = "Searching…";
+  let query = db.from("messages").select("*").eq("room", room).ilike("body", "%" + q.replace(/[\\%_]/g, "\\$&") + "%");
+  if (!findAll) query = topic === SOLVED ? query.eq("solved", true) : query.eq("topic", topic);
+  const r = await query.order("created_at", { ascending: false }).limit(50);
+  if (n !== findSeq) return; // a newer search is running
+  if (r.error) { findNote.textContent = "Search failed: " + r.error.message; return; }
+  const found = r.data.filter(m => !m.system && !window.BELL_LINE.test(m.body));
+  findNote.textContent = !found.length ? "No messages found." : r.data.length === 50 ? "Showing the newest matches. Type more to narrow them." : found.length + (found.length === 1 ? " match" : " matches");
+  findList.replaceChildren(...found.map(m => el("button", { type: "button", onclick: () => goTo(m).catch(() => toast("Couldn't open that message. Try again.")) },
+    el("small", { textContent: [nameFor(m), m.solved ? "Solved Cases" : "# " + (topicNames[m.topic] || "General"), new Date(m.created_at).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })].join(" · ") }),
+    el("span", {}, ...marked(m.body, q)))));
+}
+async function goTo(m) {
+  const target = m.solved ? SOLVED : m.topic;
+  closeFind();
+  if (target !== topic || !msgs.some(x => x.id === m.id)) {
+    depth = null;
+    if (target !== SOLVED) {
+      const newer = await db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("topic", target).gte("created_at", m.created_at);
+      if (newer.count > 180) depth = { topic: target, n: Math.min(newer.count + 20, 1000) };
+    }
+    topic = target; document.body.classList.add("chat");
+    loadingTopic = null; // start a fresh load with the new range
+    await refresh();
+  }
+  if (!$(m.id)) return toast("That message is too far back to open here.");
+  atBottom = false;
+  jumpTo(m.id, "auto"); // instant, so a redraw can't interrupt it halfway
+}
+$("find").onclick = () => {
+  if (!findBox.hidden) return closeFind();
+  findBox.hidden = false; findInput.focus(); findInput.select(); runFind();
+};
+findInput.oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(runFind, 300); };
+findInput.onkeydown = e => { if (e.key === "Escape") closeFind(); else if (e.key === "Enter") { clearTimeout(findTimer); runFind(); } };
+findScope.onclick = () => { findAll = !findAll; findScope.textContent = findAll ? "All topics" : "This topic"; runFind(); findInput.focus(); };
 
 /* ---------- Profile picture ---------- */
 const BOX = 260, OUT = 256;

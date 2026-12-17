@@ -348,7 +348,7 @@ body.xmas #chat main:after{content:"";position:absolute;left:0;right:0;top:-300p
   radial-gradient(circle at 88px 14px,var(--flake) 1px,#0000 1.5px) 0 0/167px 300px,
   radial-gradient(circle at 12px 139px,var(--flake) 2px,#0000 2.5px) 0 0/167px 300px,
   radial-gradient(circle at 131px 205px,var(--flake) 1px,#0000 1.5px) 0 0/167px 300px;
-  animation:snow 14s linear infinite}
+  animation:snow 14s linear infinite;will-change:transform}
 @keyframes snow{to{transform:translateY(300px)}}
 @media(prefers-reduced-motion:reduce){body.xmas #chat main:after{display:none}}
 
@@ -363,3 +363,17 @@ body.xmas #chat .msg.first{margin-top:16px}
 body.xmas #online{padding-top:12px}
 body.xmas .person:after{top:41px}
 body.xmas #people,body.xmas .reactors{padding-top:12px;padding-right:8px}
+
+/* ---------- find messages ---------- */
+.find-box{flex:none;display:flex;flex-direction:column;gap:6px;max-height:55%;min-height:0;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line);position:relative;z-index:3}
+.find-box[hidden]{display:none}
+.find-row{display:flex;align-items:center;gap:6px}
+#chat .find-row input{flex:1;min-width:0;padding:8px 14px;font-size:16px;background:var(--soft);color:var(--ink)}
+#chat .find-scope{flex:none;padding:7px 11px;background:var(--accent-soft);color:var(--blue);font-weight:600;font-size:12.5px;white-space:nowrap}
+#chat .find-close{display:grid;place-items:center;flex:none;width:34px;height:34px;color:var(--mute)}
+.find-list{overflow-y:auto;overscroll-behavior:contain;min-height:0}
+#chat .find-list button{display:block;width:100%;text-align:left;padding:7px 10px;border-radius:10px;color:var(--ink)}
+#chat .find-list button:hover{background:var(--soft)}
+.find-list span{display:block;font-size:14px;overflow-wrap:anywhere}
+.find-list small{display:block}
+@media(max-width:380px){.head-actions button{width:34px!important}}
