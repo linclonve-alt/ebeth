@@ -124,6 +124,9 @@
       seen[c.topic] = c.seen_at;
       if (Date.parse(c.seen_at) < Date.parse(floor)) floor = c.seen_at;
     });
+    var last = await db.from("messages").select("id").eq("room", room).order("created_at", { ascending: false }).limit(1);
+    var key = JSON.stringify([last.data, floor, seen]);
+    if (!last.error && key === unreadKey && lastCount) return showUnread(lastCount);
     function newer(columns) {
       return db.from("messages").select(columns).eq("room", room).neq("uid", me).gt("created_at", floor)
         .order("created_at", { ascending: false }).limit(200);
@@ -136,9 +139,11 @@
       if (m.system || BELL_LINE.test(m.body) || m.solved || Date.parse(m.created_at) <= Date.parse(seen[m.topic] || since)) return;
       byTopic[m.topic] = (byTopic[m.topic] || 0) + 1;
     });
+    unreadKey = key; lastCount = byTopic;
     showUnread(byTopic);
   }
 
+  var unreadKey, lastCount;
   window.refreshUnread = async function () {
     if (busy) { again = true; return; }
     busy = true;
@@ -150,5 +155,5 @@
   window.addEventListener("load", tick);
   window.addEventListener("focus", tick);
   document.addEventListener("visibilitychange", tick);
-  setInterval(tick, 30000);
+  setInterval(tick, 60000);
 })();

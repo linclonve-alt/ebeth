@@ -57,6 +57,32 @@ function icon(id, cls = "ic") {
 let adminError = "";
 let admins = [], connected = false, reconnectTimer, retry = 0;
 const signed = {};
+// Photo links are kept on this device. A new link looks like a new picture to the browser, which downloads it again.
+const LINK_SECONDS = 7 * 86400, linkExpiry = {};
+const linkCache = (() => { try { return JSON.parse(localStorage.getItem("chatLinks")) || {}; } catch (e) { return {}; } })();
+for (const [path, [link, until]] of Object.entries(linkCache)) {
+  if (until - Date.now() > 86400e3) { signed[path] = link; linkExpiry[path] = until; }
+  else delete linkCache[path];
+}
+const needsLink = p => !signed[p] || (linkExpiry[p] && linkExpiry[p] - Date.now() < 86400e3);
+function keepLink(path, link) {
+  signed[path] = link;
+  linkExpiry[path] = Date.now() + LINK_SECONDS * 1000;
+  linkCache[path] = [link, linkExpiry[path]];
+}
+function saveLinks() { try { localStorage.setItem("chatLinks", JSON.stringify(linkCache)); } catch (e) {} }
+
+// Messages already downloaded. A reload asks only for ids and change times, then fetches the rows that differ.
+const rowCache = new Map(), loadedPhotos = new Set();
+let hasStamp = false;
+async function cachedRows(build) {
+  if (!hasStamp) return ok(build("*")); // reduce-downloads.sql not run yet
+  const heads = await ok(build("id,updated_at"));
+  const stale = heads.filter(h => rowCache.get(h.id)?.updated_at !== h.updated_at).map(h => h.id);
+  for (let i = 0; i < stale.length; i += 100)
+    for (const row of await ok(db.from("messages").select("*").in("id", stale.slice(i, i + 100)))) rowCache.set(row.id, row);
+  return heads.map(h => rowCache.get(h.id)).filter(Boolean).map(row => ({ ...row }));
+}
 const isAdmin = () => admins.includes(me);
 
 function el(tag, props = {}, ...kids) {
@@ -103,6 +129,7 @@ async function start() {
   hasArchive = !(await db.from("topics").select("archived").limit(1)).error;
   hasAvatar = !(await db.from("members").select("avatar").limit(1)).error;
   hasXmas = !(await db.from("room_settings").select("christmas").limit(1)).error;
+  hasStamp = !(await db.from("messages").select("updated_at").limit(1)).error;
   connect();
   syncPresence();
   refresh();
@@ -142,7 +169,7 @@ function connect() {
 // Tell everyone else in the room to reload, without waiting on database events.
 function ping() { if (connected) channel?.send({ type: "broadcast", event: "changed", payload: {} }); later(); }
 // Backup refresh: fast while the socket is down, slow when realtime is working.
-(function poll() { if (me && !document.hidden) later(); setTimeout(poll, connected ? 30000 : 5000); })();
+(function poll() { if (me && !document.hidden) later(); setTimeout(poll, connected ? 180000 : 15000); })(); // only a safety net: live events do the work
 // Group bursts of events into one reload. The timer is not pushed back by new events, so a busy room still updates.
 function later() { if (!timer) timer = setTimeout(() => { timer = 0; refresh().catch(() => {}); }, 150); }
 
@@ -193,33 +220,35 @@ let depth = null; // { topic, n }: load further back after jumping to an old sea
 async function load() {
   const n = ++seq, t = topic;
   if (depth && depth.topic !== t) depth = null;
-  const from = table => db.from(table).select("*").eq("room", room);
+  const from = (table, columns = "*") => db.from(table).select(columns).eq("room", room);
   // Solved messages leave their topic and live in "Solved Cases" (skipped if the solved SQL hasn't been run yet).
   const live = q => hasSolved ? q.eq("solved", false) : q;
   const [tp, mb, cs, ms, pins, last, adm, mentionRows, solvedRows, rx, look] = await Promise.all([
     ok(from("topics").order("created_at")), ok(from("members")), ok(from("cursors")),
-    t === SOLVED ? ok(from("messages").eq("solved", true).order("solved_at", { ascending: false }).limit(200))
-      : ok(from("messages").eq("topic", t).order("created_at", { ascending: false }).limit(depth?.n || 200)),
-    t === SOLVED ? Promise.resolve([]) : ok(live(from("messages").eq("topic", t).eq("pinned", true)).order("created_at")),
+    t === SOLVED ? cachedRows(c => from("messages", c).eq("solved", true).order("solved_at", { ascending: false }).limit(200))
+      : cachedRows(c => from("messages", c).eq("topic", t).order("created_at", { ascending: false }).limit(depth?.n || 200)),
+    t === SOLVED ? Promise.resolve([]) : cachedRows(c => live(from("messages", c).eq("topic", t).eq("pinned", true)).order("created_at")),
     ok(live(from("messages")).order("created_at", { ascending: false }).limit(1)),
     from("room_admins"),
-    live(db.from("messages").select("id,topic,uid,name,body,created_at").eq("room", room).neq("uid", me).ilike("body", "%@%")).order("created_at", { ascending: false }).limit(50),
+    cachedRows(c => live(from("messages", c).neq("uid", me).ilike("body", "%@%")).order("created_at", { ascending: false }).limit(50))
+      .then(data => ({ data }), () => ({ data: [] })),
     hasSolved ? db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("solved", true) : Promise.resolve({}),
-    db.from("reactions").select("*").eq("room", room),
+    from("reactions", "message_id,uid,emoji"),
     hasXmas ? db.from("room_settings").select("christmas").eq("room", room) : null]);
   solvedCount = solvedRows.count || 0;
   // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
   admins = (adm.data || []).map(a => a.uid);
   adminError = adm.error?.message || "";
   mentionList = (mentionRows.data || []).filter(mentionsMe);
-  const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && !signed[p]);
+  const paths = [...new Set([...ms.map(m => m.image), ...mb.map(x => x.avatar)])].filter(p => p && needsLink(p));
   const pics = paths.filter(p => !isFile(p)), docs = paths.filter(isFile);
-  if (pics.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(pics, 86400))) signed[s.path] = s.signedUrl;
+  if (pics.length) for (const s of await ok(db.storage.from("chat").createSignedUrls(pics, LINK_SECONDS))) if (s.signedUrl) keepLink(s.path, s.signedUrl);
   // Files get a link that saves them under their real name instead of opening in the tab.
   await Promise.all(docs.map(async p => {
-    const r = await db.storage.from("chat").createSignedUrl(p, 86400, { download: fileName(p) });
-    if (r.data) signed[p] = r.data.signedUrl;
+    const r = await db.storage.from("chat").createSignedUrl(p, LINK_SECONDS, { download: fileName(p) });
+    if (r.data) keepLink(p, r.data.signedUrl);
   }));
+  if (paths.length) saveLinks();
   if (n !== seq || t !== topic) return;
   if (look && !look.error) applyXmas(!!look.data[0]?.christmas);
   // Bell-counter updates ("ara timed in") are posted under an admin's uid; show them as plain status lines instead.
@@ -522,7 +551,7 @@ function render() {
           onclick: e => { e.stopPropagation(); if (held) e.preventDefault(); } },
           el("span", { className: "ficon" }, icon("c-file")),
           el("span", { className: "fmeta" }, el("b", { textContent: fileName(m.image) }), el("small", { textContent: "Tap to download" }))),
-        m.image && !isFile(m.image) && el("img", { className: "photo", src: signed[m.image], alt: "Shared photo", decoding: "async", draggable: false, onload: stick, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
+        m.image && !isFile(m.image) && el("img", { className: loadedPhotos.has(m.image) ? "photo loaded" : "photo", loading: "lazy", src: signed[m.image], alt: "Shared photo", decoding: "async", draggable: false, onload: e => { loadedPhotos.add(m.image); e.target.classList.add("loaded"); stick(); }, onclick: e => { e.stopPropagation(); if (held) return; viewer.firstChild.src = signed[m.image]; viewer.hidden = false; } }),
         m.body && el("div", { className: "bubble" }, ...richText(m.body))), m);
       const tool = (ic, label, fn) => el("button", { type: "button", title: label, ariaLabel: label, onclick: e => { e.stopPropagation(); fn(); } }, icon(ic));
       const line = el("div", { className: "line" }, content,
@@ -661,7 +690,7 @@ $("file").onchange = async () => {
   signed[path] = URL.createObjectURL(file);
   const body = $("text").value.trim() || null;
   $("text").value = "";
-  try { await post({ image: path, body }, async () => ok(db.storage.from("chat").upload(path, await shrink(file)))); }
+  try { await post({ image: path, body }, async () => ok(db.storage.from("chat").upload(path, await shrink(file), { cacheControl: "31536000" }))); }
   catch { $("text").value = body || ""; }
 };
 function addMenu(open) {
@@ -688,7 +717,7 @@ $("doc").onchange = async () => {
   signed[path] = URL.createObjectURL(file);
   const body = $("text").value.trim() || null;
   $("text").value = "";
-  try { await post({ image: path, body }, () => ok(db.storage.from("chat").upload(path, file, { contentType: file.type || "application/octet-stream" }))); }
+  try { await post({ image: path, body }, () => ok(db.storage.from("chat").upload(path, file, { contentType: file.type || "application/octet-stream", cacheControl: "31536000" }))); }
   catch { $("text").value = body || ""; }
 };
 $("newTopic").onsubmit = async e => {
@@ -1209,7 +1238,7 @@ $("cropSave").onclick = async () => {
   try {
     const old = members.find(x => x.uid === me)?.avatar;
     const path = `${room}/${me}/avatar-${Date.now()}.jpg`;
-    await ok(db.storage.from("chat").upload(path, blob, { contentType: "image/jpeg" }));
+    await ok(db.storage.from("chat").upload(path, blob, { contentType: "image/jpeg", cacheControl: "31536000" }));
     await ok(db.from("members").upsert({ room, uid: me, name: myName, avatar: path }, { onConflict: "room,uid" }));
     signed[path] = URL.createObjectURL(blob);
     const mine = members.find(x => x.uid === me); if (mine) mine.avatar = path;

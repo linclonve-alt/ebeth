@@ -12,6 +12,8 @@ Supabase dashboard, SQL Editor: paste and run `supabase/chat-admin-push.sql`. (S
 
 Then run `supabase/fix-message-edit.sql` the same way. It lets people edit their own messages (without it: "permission denied for table messages").
 
+Also run `supabase/reduce-downloads.sql`, so the chat downloads only new or changed messages.
+
 ## 2. Push function
 With the Supabase CLI, from this folder:
 
