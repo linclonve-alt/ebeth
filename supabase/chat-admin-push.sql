@@ -121,57 +121,7 @@ drop trigger if exists messages_push on public.messages;
 create trigger messages_push after insert on public.messages
   for each row execute function public.notify_push();
 
--- 4. Solved Cases ---------------------------------------------------------------------------
--- A solved message keeps its topic but is flagged; the app shows flagged messages in the built-in
--- read-only "Solved Cases" topic and hides them from their original topic.
-alter table public.messages add column if not exists solved    boolean not null default false;
-alter table public.messages add column if not exists solved_by uuid;
-alter table public.messages add column if not exists solved_at timestamptz;
-create index if not exists messages_solved_idx on public.messages (room, solved_at) where solved;
-
--- Only admins can mark a message solved (with a "why" and a "how") or reopen it.
-alter table public.messages add column if not exists solved_why text;
-alter table public.messages add column if not exists solved_how text;
-drop function if exists public.set_solved(uuid, boolean);
-create or replace function public.set_solved(p_id uuid, p_solved boolean, p_why text default null, p_how text default null) returns void
-language plpgsql security definer set search_path = public as $$
-declare m public.messages;
-begin
-  select * into m from public.messages where id = p_id;
-  if not found or not exists (select 1 from public.room_admins where room = m.room and uid = auth.uid()) then
-    raise exception 'Only admins can mark messages as solved';
-  end if;
-  perform set_config('app.solving', '1', true);
-  if p_solved then
-    if coalesce(btrim(p_why), '') = '' or coalesce(btrim(p_how), '') = '' then
-      raise exception 'Please say why it happened and how it was solved';
-    end if;
-    update public.messages set solved = true, solved_by = auth.uid(), solved_at = now(),
-      solved_why = btrim(p_why), solved_how = btrim(p_how) where id = p_id;
-  else
-    update public.messages set solved = false, solved_by = null, solved_at = null, solved_why = null, solved_how = null where id = p_id;
-  end if;
-end $$;
-revoke all on function public.set_solved(uuid, boolean, text, text) from public, anon;
-grant execute on function public.set_solved(uuid, boolean, text, text) to authenticated;
-
--- Nobody can post into Solved Cases or flip the flag directly; only set_solved above can.
-create or replace function public.solved_guard() returns trigger
-language plpgsql as $$
-begin
-  if tg_op = 'INSERT' and new.solved then
-    raise exception 'Solved Cases is read-only';
-  end if;
-  if tg_op = 'UPDATE' and (new.solved is distinct from old.solved or new.solved_by is distinct from old.solved_by or new.solved_at is distinct from old.solved_at
-         or new.solved_why is distinct from old.solved_why or new.solved_how is distinct from old.solved_how)
-     and coalesce(current_setting('app.solving', true), '') <> '1' then
-    raise exception 'Use Mark as solved';
-  end if;
-  return new;
-end $$;
-drop trigger if exists messages_solved_guard on public.messages;
-create trigger messages_solved_guard before insert or update on public.messages
-  for each row execute function public.solved_guard();
+-- 4. (Solved Cases was removed. Run supabase/review-sections.sql for Error reviews and SOP files.)
 
 -- 5. Profile pictures -----------------------------------------------------------------------
 -- The picture itself is stored in the existing private "chat" storage bucket; this is just its path.

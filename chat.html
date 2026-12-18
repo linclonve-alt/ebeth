@@ -10,10 +10,10 @@
 <meta name="theme-color" content="#3358d4">
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/site.css">
-<link rel="stylesheet" href="css/chat.css?v=20">
+<link rel="stylesheet" href="css/chat.css?v=21">
 </head>
 <body class="layout-app chat" data-nav="chat">
-<script src="js/shell.js?v=4"></script>
+<script src="js/shell.js?v=5"></script>
 <!-- icons used only by the chat -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
   <symbol id="c-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
@@ -126,12 +126,6 @@
   <input id="zoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Zoom">
   <div class="dlg-actions"><button id="cropCancel" type="button">Cancel</button> <button id="cropSave" type="button" class="primary">Save</button></div>
 </form></dialog>
-<dialog id="solveDlg"><form method="dialog" onsubmit="return false">
-  <p><b>Mark as solved</b><br><small id="solvePreview"></small></p>
-  <label>Why did it happen?<textarea id="whyText" rows="3" maxlength="600" placeholder="The cause or reason"></textarea></label>
-  <label>How was it solved?<textarea id="howText" rows="3" maxlength="600" placeholder="What was done to fix it"></textarea></label>
-  <div class="dlg-actions"><button id="solveCancel" type="button">Cancel</button> <button id="solveGo" type="button" class="primary">Mark as solved</button></div>
-</form></dialog>
 <dialog id="askDlg" aria-labelledby="askTitle"><form method="dialog" onsubmit="return false">
   <p><b id="askTitle">Are you sure?</b><br><small id="askText"></small></p>
   <div class="dlg-actions"><button id="askNo" type="button">Cancel</button> <button id="askYes" type="button" class="primary">Confirm</button></div>
@@ -139,6 +133,6 @@
 <div id="toast" hidden role="status"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
-<script src="js/chat-v10.js?v=21"></script>
+<script src="js/chat-v10.js?v=22"></script>
 </body>
 </html>

@@ -131,12 +131,12 @@
       return db.from("messages").select(columns).eq("room", room).neq("uid", me).gt("created_at", floor)
         .order("created_at", { ascending: false }).limit(200);
     }
-    var res = await newer("topic,created_at,body,system,solved");
+    var res = await newer("topic,created_at,body,system");
     if (res.error) res = await newer("topic,created_at,body"); // database without the newer columns
     if (res.error) return;
     var byTopic = {};
     res.data.forEach(function (m) {
-      if (m.system || BELL_LINE.test(m.body) || m.solved || Date.parse(m.created_at) <= Date.parse(seen[m.topic] || since)) return;
+      if (m.system || BELL_LINE.test(m.body) || Date.parse(m.created_at) <= Date.parse(seen[m.topic] || since)) return;
       byTopic[m.topic] = (byTopic[m.topic] || 0) + 1;
     });
     unreadKey = key; lastCount = byTopic;

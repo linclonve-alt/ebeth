@@ -9,8 +9,13 @@ try { localStorage.setItem("chatRoom", room); } catch (e) {}
 url.searchParams.set("room", room); history.replaceState(null, "", url);
 let topicNames = {};
 let me, myName, topic = url.searchParams.get("topic") || room, members = [], msgs = [], cursors = [], seq = 0, timer, channel;
-const SOLVED = "solved"; // built-in topic: a view of every message marked as solved
-let hasSolved = false, hasArchive = false, showArchived = false, hasAvatar = false, solvedCount = 0, people = [];
+// Built-in sections (not chat topics): "Error reviews" and "SOP files" hold admin-made drop-down subsections.
+const ERRORS = "errors", SOP_TOPIC = "sop";
+const REVIEW = { [ERRORS]: { kind: "error_review", title: "Error reviews", icon: "🚨", blurb: "Common mistakes to learn from. Open a subsection to review it." },
+                 [SOP_TOPIC]: { kind: "sop", title: "SOP files", icon: "📘", blurb: "Standard operating procedures. Open a subsection to review it." } };
+const isReview = t => t in REVIEW;
+let hasReview = false, hasArchive = false, showArchived = false, hasAvatar = false, people = [];
+let sections = [], reviewViews = [];
 // Who is online. Presence events flap whenever a phone sleeps or the socket is rebuilt, so a person only
 // drops off the list after they have been gone for a while, and avatars are re-used instead of redrawn.
 const PRESENCE_GRACE = 12000;
@@ -125,7 +130,7 @@ async function start() {
   // Anonymous sessions refresh their token about once an hour. Hand every new token to realtime,
   // otherwise the socket keeps running but silently stops delivering events (stale "Seen").
   db.auth.onAuthStateChange((_event, s) => { if (s) db.realtime.setAuth(s.access_token); });
-  hasSolved = !(await db.from("messages").select("solved,solved_why").limit(1)).error;
+  hasReview = !(await db.from("review_sections").select("id").limit(1)).error;
   hasArchive = !(await db.from("topics").select("archived").limit(1)).error;
   hasAvatar = !(await db.from("members").select("avatar").limit(1)).error;
   hasXmas = !(await db.from("room_settings").select("christmas").limit(1)).error;
@@ -145,6 +150,7 @@ function connect() {
   for (const event of ["INSERT", "UPDATE"]) {
     ch.on("postgres_changes", { ...f, table: "messages", event }, e => { if (event === "INSERT") showIncoming(e.new); later(); });
     ch.on("postgres_changes", { ...f, table: "topics", event }, later);
+    if (hasReview) for (const table of ["review_sections", "review_views"]) ch.on("postgres_changes", { ...f, table, event }, () => { if (isReview(topic)) later(); });
     // "Seen" and "Delivered" updates are frequent and tiny: apply them in place, no reload.
     for (const table of ["members", "cursors"]) ch.on("postgres_changes", { ...f, table, event }, e => applyRow(table, e.new));
   }
@@ -192,7 +198,7 @@ function applyRow(table, row) {
 }
 // Show a new text message right away; the reload that follows fills in the rest.
 function showIncoming(row) {
-  if (!row?.id || row.image || row.solved || row.uid === me || row.topic !== topic || msgsTopic !== topic || msgs.some(m => m.id === row.id)) return;
+  if (!row?.id || row.image || row.uid === me || row.topic !== topic || msgsTopic !== topic || msgs.some(m => m.id === row.id)) return;
   const bell = row.system || window.BELL_LINE.test(row.body);
   pending.set(row.id, { ...row, ...(bell && { system: true, uid: "system" }), sent: true });
   renderSoon();
@@ -221,21 +227,20 @@ async function load() {
   const n = ++seq, t = topic;
   if (depth && depth.topic !== t) depth = null;
   const from = (table, columns = "*") => db.from(table).select(columns).eq("room", room);
-  // Solved messages leave their topic and live in "Solved Cases" (skipped if the solved SQL hasn't been run yet).
-  const live = q => hasSolved ? q.eq("solved", false) : q;
-  const [tp, mb, cs, ms, pins, last, adm, mentionRows, solvedRows, rx, look] = await Promise.all([
+  const review = isReview(t) && hasReview;
+  const [tp, mb, cs, ms, pins, last, adm, mentionRows, secRows, viewRows, rx, look] = await Promise.all([
     ok(from("topics").order("created_at")), ok(from("members")), ok(from("cursors")),
-    t === SOLVED ? cachedRows(c => from("messages", c).eq("solved", true).order("solved_at", { ascending: false }).limit(200))
-      : cachedRows(c => from("messages", c).eq("topic", t).order("created_at", { ascending: false }).limit(depth?.n || 200)),
-    t === SOLVED ? Promise.resolve([]) : cachedRows(c => live(from("messages", c).eq("topic", t).eq("pinned", true)).order("created_at")),
-    ok(live(from("messages")).order("created_at", { ascending: false }).limit(1)),
+    isReview(t) ? Promise.resolve([]) : cachedRows(c => from("messages", c).eq("topic", t).order("created_at", { ascending: false }).limit(depth?.n || 200)),
+    isReview(t) ? Promise.resolve([]) : cachedRows(c => from("messages", c).eq("topic", t).eq("pinned", true).order("created_at")),
+    ok(from("messages").order("created_at", { ascending: false }).limit(1)),
     from("room_admins"),
-    cachedRows(c => live(from("messages", c).neq("uid", me).ilike("body", "%@%")).order("created_at", { ascending: false }).limit(50))
+    cachedRows(c => from("messages", c).neq("uid", me).ilike("body", "%@%").order("created_at", { ascending: false }).limit(50))
       .then(data => ({ data }), () => ({ data: [] })),
-    hasSolved ? db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("solved", true) : Promise.resolve({}),
+    review ? from("review_sections").eq("kind", REVIEW[t].kind).order("position").order("created_at") : Promise.resolve({ data: [] }),
+    review ? from("review_views") : Promise.resolve({ data: [] }),
     from("reactions", "message_id,uid,emoji"),
     hasXmas ? db.from("room_settings").select("christmas").eq("room", room) : null]);
-  solvedCount = solvedRows.count || 0;
+  if (review) { sections = secRows.data || []; reviewViews = viewRows.data || []; }
   // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
   admins = (adm.data || []).map(a => a.uid);
   adminError = adm.error?.message || "";
@@ -257,9 +262,10 @@ async function load() {
   reactions = rx.data || []; members = mb; cursors = cs; msgs = ms.reverse(); msgsTopic = t;
   for (const m of msgs) pending.delete(m.id); // confirmed by the database
   topicList = tp;
-  $("title").textContent = topic === SOLVED ? "✅ Solved Cases" : "# " + (tp.find(x => x.id === topic)?.name || "General");
+  $("title").textContent = isReview(topic) ? REVIEW[topic].icon + " " + REVIEW[topic].title : "# " + (tp.find(x => x.id === topic)?.name || "General");
   $("pins").replaceChildren(...pins.map(p => el("div", { className: "pin", onclick: () => jumpTo(p.id) }, icon("c-pin"), el("span", { textContent: p.name + ": " + (p.body || attached(p).replace(/^\S+ /, "") || "Photo") }))));
   render();
+  renderReview();
   renderOnline(); renderProfile();
   alertMentions(mentionList);
   alertNew(last[0]);
@@ -271,7 +277,7 @@ async function load() {
 // Messenger style: each person's "Seen" marker sits under the newest of my messages they have read,
 // and moves down as they read more. Returns Map(message id -> [names]).
 function seenMap(shown) {
-  const out = new Map(), mine = shown.filter(m => m.uid === me && !m.solved && !pending.has(m.id));
+  const out = new Map(), mine = shown.filter(m => m.uid === me && !pending.has(m.id));
   for (const c of cursors) {
     if (c.uid === me || c.topic !== topic || !c.seen_at) continue;
     const upTo = mine.findLast(m => Date.parse(m.created_at) <= Date.parse(c.seen_at));
@@ -319,8 +325,6 @@ async function react(m, emoji) {
   } finally { ping(); }
 }
 let replying = null;
-const lockBar = el("div", { className: "lock-bar", hidden: true, textContent: "🔒 Solved Cases is read-only. A message only appears here when someone marks it as solved." });
-document.querySelector("#chat footer").before(lockBar);
 const replyBar = el("div", { className: "reply-bar", hidden: true });
 document.querySelector("#chat footer").before(replyBar);
 const nameFor = m => members.find(x => x.uid === m.uid)?.name || m.name;
@@ -330,7 +334,7 @@ const fileName = p => { const n = p.split("/").pop(); return n.slice(n.indexOf("
 const attached = m => m.image ? (isFile(m.image) ? "📎 " + fileName(m.image) : "📷 Photo") : "";
 const snippet = m => (m.body || attached(m) || "📷 Photo").slice(0, 80);
 let editing = null, draft = "";
-const canEdit = m => m.uid === me && !m.system && !m.solved && topic !== SOLVED && !(pending.has(m.id) && !pending.get(m.id).sent);
+const canEdit = m => m.uid === me && !m.system && !isReview(topic) && !(pending.has(m.id) && !pending.get(m.id).sent);
 function startEdit(m) {
   if (!editing) draft = $("text").value;
   cancelReply();
@@ -390,12 +394,10 @@ function showPanel(m, bubble) {
   panel.replaceChildren(
     el("div", {}, ...FACES.map(([e, label]) => item(e, label, () => react(m, e)))),
     el("div", { className: "more" },
-      topic !== SOLVED && row("c-reply", "Reply", () => startReply(m)),
+      row("c-reply", "Reply", () => startReply(m)),
       m.body && row("c-copy", "Copy", () => copyText(m)),
       canEdit(m) && row("i-pen", "Edit", () => startEdit(m)),
-      topic !== SOLVED && isAdmin() && !pending.has(m.id) && row("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
-      hasSolved && isAdmin() && topic !== SOLVED && !pending.has(m.id) && row("c-check", "Mark as solved", () => setSolved(m, true)),
-      topic === SOLVED && isAdmin() && row("c-undo", "Reopen", () => setSolved(m, false)),
+      isAdmin() && !pending.has(m.id) && row("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
       m.uid === me && row("c-trash", "Unsend for everyone", () => unsend(m), "danger")));
   panel.hidden = false;
   const r = bubble.getBoundingClientRect();
@@ -416,33 +418,6 @@ function showReactors(m, anchor) {
   panel.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - panel.offsetHeight - 8)) + "px";
   panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + "px";
 }
-const canReopen = () => isAdmin();
-async function openSolved(id) {
-  topic = SOLVED;
-  await refresh();
-  jumpTo(id);
-}
-// Only admins can mark a message solved, and must say why it happened and how it was solved.
-function setSolved(m, solved) {
-  if (!solved) return finishSolved(m, false);
-  $("whyText").value = $("howText").value = "";
-  $("solvePreview").textContent = (m.body || attached(m) || "📷 Photo").slice(0, 120);
-  $("solveDlg").showModal();
-  $("solveGo").onclick = async () => {
-    const why = $("whyText").value.trim(), how = $("howText").value.trim();
-    if (!why || !how) return toast("Please fill in both: why it happened and how it was solved.");
-    $("solveDlg").close();
-    await finishSolved(m, true, why, how);
-  };
-}
-async function finishSolved(m, solved, why, how) {
-  await ok(db.rpc("set_solved", { p_id: m.id, p_solved: solved, p_why: why || null, p_how: how || null }));
-  if (solved) m.solved = true; // stays in its topic as a "Moved" trace
-  else msgs = msgs.filter(x => x.id !== m.id);
-  render(); ping();
-  toast(solved ? "Moved to Solved Cases" : "Reopened in its topic");
-}
-$("solveCancel").onclick = () => $("solveDlg").close();
 // Press and hold on phones. Desktop uses the hover icons.
 function holdable(target, m) {
   let t, x, y;
@@ -504,10 +479,12 @@ function render() {
   const list = $("list"), bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80, top = list.scrollTop;
   const all = [...msgs, ...[...pending.values()].filter(p => p.topic === topic && !msgs.some(m => m.id === p.id))];
   const shown = all;
-  const lastMine = shown.findLast(m => m.uid === me && !m.solved);
-  const inSolved = topic === SOLVED;
-  document.querySelector("#chat footer").hidden = inSolved;
-  lockBar.hidden = !inSolved;
+  const lastMine = shown.findLast(m => m.uid === me);
+  const inReview = isReview(topic);
+  document.querySelector("#chat footer").hidden = inReview;
+  $("list").hidden = inReview;
+  $("review").hidden = !inReview;
+  if (inReview) return;
   const seenBy = seenMap(shown), nameKey = members.map(x => x.name + (signed[x.avatar] ? "#" : "")).join("|");
   const stick = () => { if (atBottom) list.scrollTop = list.scrollHeight; };
   let prev;
@@ -518,32 +495,17 @@ function render() {
       if (!sn) nodes.set(m.id, sn = { sig: "sys", row: el("div", { id: m.id, className: "sysmsg" + (/^🎉/u.test(m.body) ? " bonus" : /^🎯/u.test(m.body) ? " goal" : "") }, el("small", { textContent: m.body + " · " + new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) })) });
       return [sn.row];
     }
-    if (m.solved && topic !== SOLVED) {
-      const at = new Date(m.created_at), gap = !prev || at - new Date(prev.created_at) > 900000;
-      const who = m.uid === me ? "your" : nameFor(m) + "'s";
-      prev = { ...m, uid: "moved" }; // the next message shows its sender's name again
-      const sig = JSON.stringify(["moved", who, gap]);
-      let node = nodes.get(m.id);
-      if (node?.sig !== sig) nodes.set(m.id, node = {
-        sig, time: gap && el("small", { className: "time", textContent: at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }),
-        row: el("div", { id: m.id, className: "moved" },
-          el("button", { type: "button", onclick: () => openSolved(m.id) }, el("span", {}, "Moved into Solved Cases"), el("small", { textContent: who + " message · View" })))
-      });
-      return node.time ? [node.time, node.row] : [node.row];
-    }
     const mine = m.uid === me, at = new Date(m.created_at), who = members.find(x => x.uid === m.uid)?.name || m.name;
     const gap = !prev || at - new Date(prev.created_at) > 900000, first = gap || prev.uid !== m.uid;
     prev = m;
     const when = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const sending = pending.has(m.id) && !pending.get(m.id).sent && !msgs.some(x => x.id === m.id);
-    const seers = seenBy.get(m.id), showMeta = inSolved || m === lastMine || !!seers;
-    const solvedBy = inSolved ? (members.find(x => x.uid === m.solved_by)?.name || "someone") : "";
-    const info = inSolved ? "✅ Solved by " + solvedBy + " · " + new Date(m.solved_at || m.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-      : sending ? "Sending…" : mine ? receipt(m, seers) + " · " + when : when;
+    const seers = seenBy.get(m.id), showMeta = m === lastMine || !!seers;
+    const info = sending ? "Sending…" : mine ? receipt(m, seers) + " · " + when : when;
     const mineR = reactions.filter(r => r.message_id === m.id);
     const original = m.reply_to && all.find(x => x.id === m.reply_to);
-    const quote = m.reply_to ? (original ? nameFor(original) + ": " + (original.solved && !inSolved ? "Moved into Solved Cases" : snippet(original)) : "Original message unavailable") : "";
-    const sig = JSON.stringify([quote, m.body, m.pinned, who + admins.includes(m.uid), nameKey, mentionsMe(m), inSolved, hasSolved, isAdmin(), m.solved_why, m.solved_how, topicNames[m.topic], first, gap, showMeta, m.id === openId, info, mineR.map(r => r.emoji + r.uid), signed[m.image]]);
+    const quote = m.reply_to ? (original ? nameFor(original) + ": " + snippet(original) : "Original message unavailable") : "";
+    const sig = JSON.stringify([quote, m.body, m.pinned, who + admins.includes(m.uid), nameKey, mentionsMe(m), isAdmin(), topicNames[m.topic], first, gap, showMeta, m.id === openId, info, mineR.map(r => r.emoji + r.uid), signed[m.image]]);
     let node = nodes.get(m.id);
     if (node?.sig !== sig) {
       const content = holdable(el("div", { className: "content" },
@@ -556,12 +518,10 @@ function render() {
       const tool = (ic, label, fn) => el("button", { type: "button", title: label, ariaLabel: label, onclick: e => { e.stopPropagation(); fn(); } }, icon(ic));
       const line = el("div", { className: "line" }, content,
         !sending && el("div", { className: "tools" }, tool("c-smile", "React", () => showPanel(m, content)),
-          !inSolved && tool("c-reply", "Reply", () => startReply(m)),
+          tool("c-reply", "Reply", () => startReply(m)),
           m.body && tool("c-copy", "Copy", () => copyText(m)),
           canEdit(m) && Object.assign(tool("i-pen", "Edit", () => startEdit(m)), { className: "edit" }),
-          !inSolved && isAdmin() && tool("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
-          !inSolved && hasSolved && isAdmin() && tool("c-check", "Mark as solved", () => setSolved(m, true)),
-          inSolved && isAdmin() && tool("c-undo", "Reopen", () => setSolved(m, false)),
+          isAdmin() && tool("c-pin", m.pinned ? "Unpin" : "Pin", () => togglePin(m)),
           mine && tool("c-trash", "Unsend for everyone", () => unsend(m))));
       const faces = [...new Set(mineR.map(r => r.emoji))].join("");
       const row = el("div", { id: m.id, className: ["msg", mine && "me", first && "first", showMeta && "last", mentionsMe(m) && "mentioned", m.id === openId && "open", sending && "sending", !node && "enter"].filter(Boolean).join(" "),
@@ -570,22 +530,18 @@ function render() {
         first ? avatar(who, m.uid) : el("span", { className: "gap" }),
         el("div", { className: "col" },
           first && !mine && el("small", { textContent: who + (admins.includes(m.uid) ? " · admin" : "") }),
-          inSolved && el("span", { className: "tag solved" }, icon("c-check"), "From # " + (topicNames[m.topic] || "General")),
-          m.pinned && !inSolved && el("span", { className: "tag" }, icon("c-pin"), "Pinned"),
+          m.pinned && el("span", { className: "tag" }, icon("c-pin"), "Pinned"),
           quote && el("button", { type: "button", className: "quote", textContent: quote, onclick: e => { e.stopPropagation(); jumpTo(m.reply_to); } }),
           line,
-          inSolved && (m.solved_why || m.solved_how) && el("div", { className: "solve-note" },
-            el("b", { textContent: "Why" }), el("p", { textContent: m.solved_why || "—" }),
-            el("b", { textContent: "How it was solved" }), el("p", { textContent: m.solved_how || "—" })),
           faces && el("button", { type: "button", className: "reacts", textContent: faces + " " + mineR.length, title: "See who reacted", onclick: e => { e.stopPropagation(); showReactors(m, e.currentTarget); } }),
           el("small", { className: "meta", textContent: info })));
-      if (!inSolved && !sending) swipeable(row, m);
+      if (!sending) swipeable(row, m);
       node = { sig, row, time: gap && el("small", { className: "time", textContent: when }) };
       nodes.set(m.id, node);
     }
     return node.time ? [node.time, node.row] : [node.row];
   });
-  if (!rows.length) rows.push(el("small", { className: "time", textContent: inSolved ? "Nothing solved yet. Mark a message as solved and it will show up here." : "No messages here yet. Post the first clue." }));
+  if (!rows.length) rows.push(el("small", { className: "time", textContent: "No messages here yet. Post the first clue." }));
   // Only touch what changed, so photos and scrolling don't flicker.
   // Remove outdated rows first, otherwise one changed message makes every row below it move.
   const keep = new Set(rows);
@@ -626,7 +582,7 @@ async function markReadNow(newest) {
 
 let joinError = "", step = "starting";
 async function post(extra, work) {
-  if (topic === SOLVED) { toast("Solved Cases is read-only."); throw new Error("locked"); }
+  if (isReview(topic)) { toast("Pick a chat topic to send a message."); throw new Error("locked"); }
   if (!me) { const why = joinError || "Still signing in. Try again in a moment."; toast(why); throw new Error(why); }
   const row = { id: crypto.randomUUID(), room, topic, name: myName, ...(replying && { reply_to: replying.id }), ...extra };
   const answered = replying;
@@ -680,7 +636,7 @@ async function shrink(file) {
     return blob && blob.size < file.size ? blob : file;
   } catch (e) { return file; }
 }
-$("pic").onclick = () => topic === SOLVED ? toast("Solved Cases is read-only.") : editing ? toast("Finish or cancel your edit first.") : $("file").click();
+$("pic").onclick = () => isReview(topic) ? toast("Pick a chat topic to send a message.") : editing ? toast("Finish or cancel your edit first.") : $("file").click();
 $("file").onchange = async () => {
   const file = $("file").files[0];
   $("file").value = "";
@@ -698,7 +654,7 @@ function addMenu(open) {
   $("plus").setAttribute("aria-expanded", open);
 }
 $("plus").onclick = () => {
-  if (topic === SOLVED) return toast("Solved Cases is read-only.");
+  if (isReview(topic)) return toast("Pick a chat topic to send a message.");
   if (editing) return toast("Finish or cancel your edit first.");
   addMenu($("addMenu").hidden);
   if (!$("addMenu").hidden) $("attach").focus({ preventScroll: true });
@@ -923,7 +879,7 @@ function renderSettings() {
   $("memberSummary").textContent = adminError ? "Couldn't load admins"
     : members.length + " · Admins: " + (names.join(", ") || "none yet");
   $("people").replaceChildren(
-    el("small", { textContent: adminError || "Only admins can pin messages and mark them solved." }),
+    el("small", { textContent: adminError || "Only admins can pin messages and add Error review / SOP subsections." }),
     ...sorted.map(x => {
       const admin = admins.includes(x.uid), builtin = admin && BUILTIN_ADMINS.includes(x.name.trim().toLowerCase());
       return el("div", { className: "person-row" }, avatar(x.name, x.uid),
@@ -1005,14 +961,14 @@ function renderTopics() {
   let other = false;
   const open = t => { topic = t; document.body.classList.add("chat"); $("list").scrollTop = 1e9; refresh(); };
   const cur = topicList.find(x => x.id === topic);
-  const canArchive = hasArchive && isAdmin() && cur && topic !== room && topic !== SOLVED;
+  const canArchive = hasArchive && isAdmin() && cur && topic !== room && !isReview(topic);
   const live = topicList.filter(x => !x.archived), old = topicList.filter(x => x.archived);
   const openNow = showArchived || old.some(x => x.id === topic);
   const unreadOf = (x, archived) => !archived && mentionList.some(m => m.topic === x.id && Date.parse(m.created_at) > (opened[x.id] || 0));
   for (const x of live) if (unreadOf(x, false) && x.id !== topic) other = true;
 
   // Only rebuild the list when something visible changed, so taps are never lost to a background refresh.
-  const sig = JSON.stringify([topic, openNow, hasSolved, solvedCount, hasArchive && isAdmin(),
+  const sig = JSON.stringify([topic, openNow, hasReview, hasArchive && isAdmin(),
     topicList.map(x => [x.id, x.name, !!x.archived, unreadOf(x, !!x.archived), ringUntil[x.id] > now, window.unreadByTopic?.[x.id] || 0])]);
   if (sig !== topicsSig) {
     topicsSig = sig;
@@ -1026,12 +982,11 @@ function renderTopics() {
         canMove && x.id !== room && el("button", { type: "button", className: "trow-act", title: archived ? "Unarchive" : "Archive", ariaLabel: (archived ? "Unarchive " : "Archive ") + x.name,
           onclick: e => { e.stopPropagation(); setArchived(x.id, !archived).catch(() => {}); } }, icon(archived ? "c-unarchive" : "c-archive")));
     };
-    const parts = live.map(x => row(x, false));
-    if (hasSolved) parts.push(el("div", { className: "divider" }),
-      el("div", { role: "listitem", className: "trow solved-row" + (topic === SOLVED ? " on" : "") },
-        el("button", { type: "button", className: "topic", onclick: () => open(SOLVED) },
-          el("span", { className: "tile" }, icon("c-check")), el("span", { className: "tname", textContent: "Solved Cases" }),
-          solvedCount ? el("span", { className: "badge count", textContent: solvedCount }) : null)));
+    const important = Object.keys(REVIEW).map(id => el("div", { role: "listitem", className: "trow important" + (topic === id ? " on" : "") },
+      el("button", { type: "button", className: "topic", onclick: () => open(id), ariaCurrent: topic === id ? "true" : "false" },
+        el("span", { className: "tile", textContent: REVIEW[id].icon }), el("span", { className: "tname", textContent: REVIEW[id].title }),
+        el("span", { className: "badge star", textContent: "Important" }))));
+    const parts = [...important, el("div", { className: "divider" }), ...live.map(x => row(x, false))];
     // Archived topics stay tucked into one collapsible group until it is opened.
     if (old.length) {
       const body = el("div", { className: "archive-list" + (openNow ? " open" : ""), inert: !openNow }, el("div", { role: "list" }, ...old.map(x => row(x, true))));
@@ -1042,7 +997,7 @@ function renderTopics() {
         const next = head.getAttribute("aria-expanded") !== "true";
         showArchived = next && !old.some(x => x.id === topic) ? true : next;
         head.setAttribute("aria-expanded", String(next)); body.classList.toggle("open", next); body.inert = !next;
-        topicsSig = JSON.stringify([topic, next, hasSolved, solvedCount, hasArchive && isAdmin(),
+        topicsSig = JSON.stringify([topic, next, hasReview, hasArchive && isAdmin(),
           topicList.map(x => [x.id, x.name, !!x.archived, unreadOf(x, !!x.archived), ringUntil[x.id] > Date.now(), window.unreadByTopic?.[x.id] || 0])]);
       };
       parts.push(el("div", { className: "divider" }), head, body);
@@ -1151,25 +1106,23 @@ async function runFind() {
   if (!q || !me) { findList.replaceChildren(); findNote.textContent = me ? "" : "Still signing in."; return; }
   findNote.textContent = "Searching…";
   let query = db.from("messages").select("*").eq("room", room).ilike("body", "%" + q.replace(/[\\%_]/g, "\\$&") + "%");
-  if (!findAll) query = topic === SOLVED ? query.eq("solved", true) : query.eq("topic", topic);
+  if (!findAll) query = query.eq("topic", topic);
   const r = await query.order("created_at", { ascending: false }).limit(50);
   if (n !== findSeq) return; // a newer search is running
   if (r.error) { findNote.textContent = "Search failed: " + r.error.message; return; }
   const found = r.data.filter(m => !m.system && !window.BELL_LINE.test(m.body));
   findNote.textContent = !found.length ? "No messages found." : r.data.length === 50 ? "Showing the newest matches. Type more to narrow them." : found.length + (found.length === 1 ? " match" : " matches");
   findList.replaceChildren(...found.map(m => el("button", { type: "button", onclick: () => goTo(m).catch(() => toast("Couldn't open that message. Try again.")) },
-    el("small", { textContent: [nameFor(m), m.solved ? "Solved Cases" : "# " + (topicNames[m.topic] || "General"), new Date(m.created_at).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })].join(" · ") }),
+    el("small", { textContent: [nameFor(m), "# " + (topicNames[m.topic] || "General"), new Date(m.created_at).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })].join(" · ") }),
     el("span", {}, ...marked(m.body, q)))));
 }
 async function goTo(m) {
-  const target = m.solved ? SOLVED : m.topic;
+  const target = m.topic;
   closeFind();
   if (target !== topic || !msgs.some(x => x.id === m.id)) {
     depth = null;
-    if (target !== SOLVED) {
-      const newer = await db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("topic", target).gte("created_at", m.created_at);
-      if (newer.count > 180) depth = { topic: target, n: Math.min(newer.count + 20, 1000) };
-    }
+    const newer = await db.from("messages").select("id", { count: "exact", head: true }).eq("room", room).eq("topic", target).gte("created_at", m.created_at);
+    if (newer.count > 180) depth = { topic: target, n: Math.min(newer.count + 20, 1000) };
     topic = target; document.body.classList.add("chat");
     loadingTopic = null; // start a fresh load with the new range
     await refresh();
@@ -1287,3 +1240,117 @@ if (!needsName) start().catch(err => {
   $("sub").textContent = joinError;
   $("sub").style.whiteSpace = "normal";
 });
+
+
+/* ---------- Error reviews + SOP files ---------- */
+// Each section holds admin-made drop-down subsections. Opening one counts as a review for that person;
+// the count is kept by the database (record_review), so nobody can edit their own number.
+const BONUS_DATE = "Dec 31";
+const openSections = new Set(), editingSection = { id: null };
+let addOpen = false;
+let reviewSig = "", addDraft = { title: "", body: "" };
+const reviewBox = el("div", { id: "review", hidden: true });
+$("list").before(reviewBox);
+
+const countsFor = id => reviewViews.filter(v => v.section_id === id && v.views > 0).sort((a, b) => b.views - a.views || a.last_viewed_at.localeCompare(b.last_viewed_at));
+const nameOf = uid => uid === me ? "You" : members.find(x => x.uid === uid)?.name || "Someone";
+const times = n => n === 1 ? "1 time" : n + " times";
+
+async function saveSection(id, title, body) {
+  title = title.trim();
+  if (!title) return toast("Give the subsection a title.");
+  await ok(db.rpc("save_review_section", { p_room: room, p_kind: REVIEW[topic].kind, p_title: title, p_body: body.trim(), p_id: id || null }));
+  toast(id ? "Subsection updated" : "Subsection added");
+  ping();
+}
+async function removeSection(sec) {
+  if (!(await ask("Delete “" + sec.title + "”?", "Its text and everyone's review counts will be removed.", "Delete"))) return;
+  await ok(db.rpc("delete_review_section", { p_id: sec.id }));
+  openSections.delete(sec.id); ping();
+}
+// Opening a subsection counts one review (the database ignores repeats within 10 minutes).
+async function countReview(sec) {
+  try {
+    const n = await ok(db.rpc("record_review", { p_id: sec.id }));
+    if (n == null) return;
+    const mine = reviewViews.find(v => v.section_id === sec.id && v.uid === me);
+    if (mine) { mine.views = n; mine.last_viewed_at = new Date().toISOString(); }
+    else reviewViews.push({ section_id: sec.id, uid: me, room, views: n, last_viewed_at: new Date().toISOString() });
+    reviewSig = ""; renderReview(); ping();
+  } catch (e) {}
+}
+
+function sectionForm(sec) {
+  const title = el("input", { value: sec?.title ?? addDraft.title, maxLength: 80, placeholder: "Subsection title, e.g. Clothing Deformation", ariaLabel: "Subsection title" });
+  const body = el("textarea", { value: sec?.body ?? addDraft.body, rows: 6, maxLength: 8000, placeholder: "What reviewers should read: rules, examples, what to check…", ariaLabel: "Subsection content" });
+  if (!sec) { title.oninput = () => addDraft.title = title.value; body.oninput = () => addDraft.body = body.value; }
+  const go = el("button", { type: "button", className: "primary", textContent: sec ? "Save changes" : "Add subsection", onclick: async () => {
+    go.disabled = true;
+    try { await saveSection(sec?.id, title.value, body.value); if (sec) editingSection.id = null; else addDraft = { title: "", body: "" }; reviewSig = ""; await refresh(); }
+    catch (e) {} finally { go.disabled = false; }
+  } });
+  return el("div", { className: "rv-form" }, title, body, el("div", { className: "rv-actions" },
+    sec && el("button", { type: "button", textContent: "Cancel", onclick: () => { editingSection.id = null; reviewSig = ""; renderReview(); } }), go));
+}
+
+function sectionCard(sec) {
+  const rows = countsFor(sec.id), mine = rows.find(r => r.uid === me), isOpen = openSections.has(sec.id);
+  const d = el("details", { className: "rv-sec", open: isOpen });
+  d.append(el("summary", {},
+    el("span", { className: "rv-title", textContent: sec.title }),
+    el("span", { className: "rv-meta" },
+      mine ? el("span", { className: "rv-you", textContent: "You: " + mine.views + "×" }) : el("span", { className: "rv-new", textContent: "Not reviewed yet" }),
+      el("span", { className: "rv-count", textContent: rows.length + (rows.length === 1 ? " reviewer" : " reviewers") })),
+    icon("c-chev", "ic chev")));
+  const inner = el("div", { className: "rv-body" });
+  if (editingSection.id === sec.id) inner.append(sectionForm(sec));
+  else {
+    inner.append(el("div", { className: "rv-text", textContent: sec.body || "No content yet." }));
+    if (isAdmin()) inner.append(el("div", { className: "rv-actions" },
+      el("button", { type: "button", textContent: "Edit", onclick: () => { editingSection.id = sec.id; reviewSig = ""; renderReview(); } }),
+      el("button", { type: "button", className: "danger", textContent: "Delete", onclick: () => removeSection(sec).catch(() => {}) })));
+  }
+  inner.append(el("div", { className: "rv-who" }, el("b", { textContent: "Who reviewed this" }),
+    ...(rows.length ? rows.map(r => el("div", { className: "rv-row" }, avatar(nameOf(r.uid), r.uid),
+      el("span", { textContent: nameOf(r.uid) + " reviewed this section " + times(r.views) })))
+      : [el("small", { textContent: "Nobody yet. Be the first." })])));
+  d.append(inner);
+  d.addEventListener("toggle", () => {
+    if (d.open && !openSections.has(sec.id)) { openSections.add(sec.id); countReview(sec); }
+    else if (!d.open) openSections.delete(sec.id);
+  });
+  return d;
+}
+
+function renderReview() {
+  if (!isReview(topic)) return;
+  const cfg = REVIEW[topic];
+  if (!hasReview) {
+    reviewBox.replaceChildren(el("div", { className: "rv-intro" }, el("b", { textContent: cfg.title }),
+      el("p", { textContent: "This section needs a one-time database update. Run supabase/review-sections.sql in the Supabase SQL editor, then reload." })));
+    return;
+  }
+  // Rebuild only when something visible changed, so an open drop-down is never closed by a background refresh.
+  const sig = JSON.stringify([topic, isAdmin(), editingSection.id, sections.map(x => [x.id, x.title, x.body, x.updated_at]),
+    reviewViews.map(v => [v.section_id, v.uid, v.views]), members.map(x => x.name), [...openSections]]);
+  if (sig === reviewSig) return;
+  reviewSig = sig;
+  const myTotal = reviewViews.filter(v => v.uid === me && sections.some(x => x.id === v.section_id)).reduce((n, v) => n + v.views, 0);
+  const totals = new Map();
+  for (const v of reviewViews) if (sections.some(x => x.id === v.section_id)) totals.set(v.uid, (totals.get(v.uid) || 0) + v.views);
+  const board = [...totals].sort((a, b) => b[1] - a[1]);
+  const kids = [
+    el("div", { className: "rv-intro" },
+      el("b", { textContent: cfg.icon + " " + cfg.title }), el("p", { textContent: cfg.blurb }),
+      el("div", { className: "rv-bonus" }, el("span", { textContent: "🎁" }),
+        el("span", {}, el("b", { textContent: "Mystery bonus on " + BONUS_DATE }), " for people who review. Every time you open a subsection it counts as a review.")),
+      sections.length ? el("small", { className: "rv-mine", textContent: "Your reviews in this section: " + myTotal }) : null),
+    isAdmin() && Object.assign(el("details", { className: "rv-add", open: addOpen }, el("summary", { textContent: "+ Add a subsection (admins only)" }), sectionForm(null)), { ontoggle: e => { addOpen = e.target.open; } }),
+    ...(sections.length ? sections.map(sectionCard) : [el("small", { className: "time", textContent: isAdmin() ? "No subsections yet. Add the first one above." : "No subsections yet. An admin will add them here." })]),
+    board.length && el("details", { className: "rv-board" }, el("summary", { textContent: "Review totals · " + board.length + (board.length === 1 ? " person" : " people") }),
+      ...board.map(([uid, n], i) => el("div", { className: "rv-row" }, el("span", { className: "rank", textContent: i + 1 }), avatar(nameOf(uid), uid),
+        el("span", { textContent: nameOf(uid) + " · " + times(n) }))))];
+  const scroll = reviewBox.scrollTop;
+  reviewBox.replaceChildren(...kids.filter(Boolean));
+  reviewBox.scrollTop = scroll;
+}
