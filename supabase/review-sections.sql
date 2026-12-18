@@ -6,10 +6,23 @@
 drop trigger if exists messages_solved_guard on public.messages;
 drop function if exists public.solved_guard();
 drop function if exists public.set_solved(uuid, boolean, text, text);
-update public.messages set solved = false, solved_by = null, solved_at = null, solved_why = null, solved_how = null
-where solved;
+do $$
+begin
+  -- Only runs if the old Solved Cases columns exist, so a database that never had them doesn't error.
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'messages' and column_name = 'solved') then
+    update public.messages set solved = false, solved_by = null, solved_at = null, solved_why = null, solved_how = null where solved;
+  end if;
+exception when others then
+  raise notice 'Skipped un-solving old messages: %', sqlerrm;
+end $$;
 drop index if exists public.messages_solved_idx;
 -- (the solved_* columns are left in place so old data isn't lost; the app no longer reads them)
+
+-- Needed by the policies below (already created by chat-admin-push.sql; repeated here so this file runs on its own).
+create or replace function public.is_room_member(p_room uuid) returns boolean
+language sql security definer stable set search_path = public as $$
+  select exists (select 1 from public.members where room = p_room and uid = auth.uid())
+$$;
 
 -- 2. Subsections -------------------------------------------------------------------------------
 -- kind = 'error_review' or 'sop'. Each row is one drop-down subsection, e.g. "Clothing Deformation".
@@ -19,11 +32,13 @@ create table if not exists public.review_sections (
   kind       text not null check (kind in ('error_review', 'sop')),
   title      text not null check (char_length(btrim(title)) between 1 and 80),
   body       text not null default '' check (char_length(body) <= 8000),
+  attachments jsonb not null default '[]'::jsonb,
   position   int  not null default 0,
   created_by uuid,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.review_sections add column if not exists attachments jsonb not null default '[]'::jsonb;
 create index if not exists review_sections_room_idx on public.review_sections (room, kind, position, created_at);
 alter table public.review_sections enable row level security;
 
@@ -56,26 +71,36 @@ language sql security definer stable set search_path = public as $$
   select exists (select 1 from public.room_admins where room = p_room and uid = auth.uid())
 $$;
 
-create or replace function public.save_review_section(p_room uuid, p_kind text, p_title text, p_body text, p_id uuid default null) returns uuid
+-- p_attachments: [{"path","name","type":"image"|"pdf","size"}]. null on an edit = leave the files as they are.
+drop function if exists public.save_review_section(uuid, text, text, text, uuid);
+create or replace function public.save_review_section(p_room uuid, p_kind text, p_title text, p_body text, p_id uuid default null, p_attachments jsonb default null) returns uuid
 language plpgsql security definer set search_path = public as $$
-declare r uuid := p_id;
+declare r uuid := p_id; a jsonb := p_attachments; x jsonb;
 begin
   if not public.is_room_admin(p_room) then raise exception 'Only admins can add or edit subsections'; end if;
   if btrim(coalesce(p_title, '')) = '' then raise exception 'Please give the subsection a title'; end if;
+  if a is not null then
+    if jsonb_typeof(a) <> 'array' or jsonb_array_length(a) > 12 then raise exception 'Up to 12 attachments per subsection'; end if;
+    for x in select * from jsonb_array_elements(a) loop
+      if coalesce(x->>'type', '') not in ('image', 'pdf') or left(coalesce(x->>'path', ''), 37) <> p_room::text || '/' then
+        raise exception 'Invalid attachment';
+      end if;
+    end loop;
+  end if;
   if p_id is null then
-    insert into public.review_sections (room, kind, title, body, created_by, position)
-    values (p_room, p_kind, btrim(p_title), coalesce(p_body, ''), auth.uid(),
+    insert into public.review_sections (room, kind, title, body, attachments, created_by, position)
+    values (p_room, p_kind, btrim(p_title), coalesce(p_body, ''), coalesce(a, '[]'::jsonb), auth.uid(),
             coalesce((select max(position) + 1 from public.review_sections where room = p_room and kind = p_kind), 0))
     returning id into r;
   else
-    update public.review_sections set title = btrim(p_title), body = coalesce(p_body, ''), updated_at = now()
+    update public.review_sections set title = btrim(p_title), body = coalesce(p_body, ''), attachments = coalesce(a, attachments), updated_at = now()
     where id = p_id and room = p_room and kind = p_kind;
     if not found then raise exception 'Subsection not found'; end if;
   end if;
   return r;
 end $$;
-revoke all on function public.save_review_section(uuid, text, text, text, uuid) from public, anon;
-grant execute on function public.save_review_section(uuid, text, text, text, uuid) to authenticated;
+revoke all on function public.save_review_section(uuid, text, text, text, uuid, jsonb) from public, anon;
+grant execute on function public.save_review_section(uuid, text, text, text, uuid, jsonb) to authenticated;
 
 create or replace function public.delete_review_section(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
@@ -108,3 +133,6 @@ begin
 end $$;
 revoke all on function public.record_review(uuid) from public, anon;
 grant execute on function public.record_review(uuid) to authenticated;
+
+-- 6. Tell the API about the new tables right away ---------------------------------------------------
+notify pgrst, 'reload schema';

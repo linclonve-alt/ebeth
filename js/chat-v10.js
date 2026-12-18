@@ -241,6 +241,7 @@ async function load() {
     from("reactions", "message_id,uid,emoji"),
     hasXmas ? db.from("room_settings").select("christmas").eq("room", room) : null]);
   if (review) { sections = secRows.data || []; reviewViews = viewRows.data || []; }
+  if (review) await linkSectionFiles().catch(() => {});
   // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
   admins = (adm.data || []).map(a => a.uid);
   adminError = adm.error?.message || "";
@@ -1248,7 +1249,7 @@ if (!needsName) start().catch(err => {
 const BONUS_DATE = "Dec 31";
 const openSections = new Set(), editingSection = { id: null };
 let addOpen = false;
-let reviewSig = "", addDraft = { title: "", body: "" };
+let reviewSig = "";
 const reviewBox = el("div", { id: "review", hidden: true });
 $("list").before(reviewBox);
 
@@ -1256,17 +1257,46 @@ const countsFor = id => reviewViews.filter(v => v.section_id === id && v.views >
 const nameOf = uid => uid === me ? "You" : members.find(x => x.uid === uid)?.name || "Someone";
 const times = n => n === 1 ? "1 time" : n + " times";
 
-async function saveSection(id, title, body) {
-  title = title.trim();
+// Attachments (PDFs and images) live in the private "chat" bucket, in the uploader's own folder like chat photos.
+const ATT_MAX = 20e6, ATT_LIMIT = 12;
+const kindOf = f => f.type.startsWith("image/") ? "image" : (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) ? "pdf" : null;
+const sizeText = n => n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+const forms = {}; // unsaved form state per subsection ("new" or its id), kept when the list redraws
+async function linkSectionFiles() {
+  const need = sections.flatMap(x => x.attachments || []).map(a => a.path).filter(needsLink);
+  if (!need.length) return;
+  await Promise.all(need.map(async p => {
+    const r = await db.storage.from("chat").createSignedUrl(p, LINK_SECONDS);
+    if (r.data?.signedUrl) keepLink(p, r.data.signedUrl);
+  }));
+  saveLinks();
+}
+async function uploadAttachment(file) {
+  const kind = kindOf(file), safe = file.name.replace(/\s+/g, "_").replace(/[^\w.\-]+/g, "").replace(/_{2,}/g, "_").slice(-80) || "file";
+  const body = kind === "image" ? await shrink(file) : file, path = `${room}/${me}/${crypto.randomUUID()}__${safe}`;
+  await ok(db.storage.from("chat").upload(path, body, { contentType: kind === "pdf" ? "application/pdf" : (body.type || file.type), cacheControl: "31536000" }));
+  return { path, name: file.name, type: kind, size: body.size };
+}
+const dropFiles = paths => paths.length && db.storage.from("chat").remove(paths).catch(() => {});
+async function saveSection(sec, f) {
+  const title = f.title.trim();
   if (!title) return toast("Give the subsection a title.");
-  await ok(db.rpc("save_review_section", { p_room: room, p_kind: REVIEW[topic].kind, p_title: title, p_body: body.trim(), p_id: id || null }));
-  toast(id ? "Subsection updated" : "Subsection added");
+  const added = [];
+  try { for (const file of f.add) added.push(await uploadAttachment(file)); }
+  catch (e) { await dropFiles(added.map(a => a.path)); throw e; }
+  const attachments = [...f.keep, ...added];
+  try {
+    await ok(db.rpc("save_review_section", { p_room: room, p_kind: REVIEW[topic].kind, p_title: title, p_body: f.body.trim(), p_id: sec?.id || null, p_attachments: attachments }));
+  } catch (e) { await dropFiles(added.map(a => a.path)); throw e; }
+  if (sec) await dropFiles((sec.attachments || []).filter(a => !f.keep.some(k => k.path === a.path)).map(a => a.path));
+  toast(sec ? "Subsection updated" : "Subsection added");
   ping();
 }
 async function removeSection(sec) {
-  if (!(await ask("Delete “" + sec.title + "”?", "Its text and everyone's review counts will be removed.", "Delete"))) return;
+  if (!(await ask("Delete “" + sec.title + "”?", "Its text, files and everyone's review counts will be removed.", "Delete"))) return;
   await ok(db.rpc("delete_review_section", { p_id: sec.id }));
-  openSections.delete(sec.id); ping();
+  await dropFiles((sec.attachments || []).map(a => a.path));
+  openSections.delete(sec.id); delete forms[sec.id]; ping();
 }
 // Opening a subsection counts one review (the database ignores repeats within 10 minutes).
 async function countReview(sec) {
@@ -1281,16 +1311,49 @@ async function countReview(sec) {
 }
 
 function sectionForm(sec) {
-  const title = el("input", { value: sec?.title ?? addDraft.title, maxLength: 80, placeholder: "Subsection title, e.g. Clothing Deformation", ariaLabel: "Subsection title" });
-  const body = el("textarea", { value: sec?.body ?? addDraft.body, rows: 6, maxLength: 8000, placeholder: "What reviewers should read: rules, examples, what to check…", ariaLabel: "Subsection content" });
-  if (!sec) { title.oninput = () => addDraft.title = title.value; body.oninput = () => addDraft.body = body.value; }
+  const key = sec?.id || "new";
+  const f = forms[key] ||= { title: sec?.title || "", body: sec?.body || "", keep: [...(sec?.attachments || [])], add: [] };
+  const title = el("input", { value: f.title, maxLength: 80, placeholder: "Subsection title, e.g. Clothing Deformation", ariaLabel: "Subsection title" });
+  const body = el("textarea", { value: f.body, rows: 6, maxLength: 8000, placeholder: "What reviewers should read: rules, examples, what to check…", ariaLabel: "Subsection content" });
+  title.oninput = () => f.title = title.value; body.oninput = () => f.body = body.value;
+  const chips = el("div", { className: "rv-chips" });
+  const drawChips = () => {
+    const chip = (name, meta, kind, remove) => el("span", { className: "rv-chip" }, el("span", { textContent: (kind === "image" ? "🖼 " : "📄 ") + name }), el("small", { textContent: meta }),
+      el("button", { type: "button", ariaLabel: "Remove " + name, textContent: "✕", onclick: remove }));
+    chips.replaceChildren(
+      ...f.keep.map(a => chip(a.name, sizeText(a.size || 0), a.type, () => { f.keep = f.keep.filter(x => x !== a); drawChips(); })),
+      ...f.add.map(a => chip(a.name, sizeText(a.size) + " · new", kindOf(a), () => { f.add = f.add.filter(x => x !== a); drawChips(); })));
+  };
+  drawChips();
+  const pick = el("input", { type: "file", accept: "application/pdf,.pdf,image/*", multiple: true, hidden: true });
+  pick.onchange = () => {
+    for (const file of pick.files) {
+      if (!kindOf(file)) toast("“" + file.name + "” isn't a PDF or an image.");
+      else if (file.size > ATT_MAX) toast("“" + file.name + "” is over 20 MB.");
+      else if (f.keep.length + f.add.length >= ATT_LIMIT) toast("Up to " + ATT_LIMIT + " files per subsection.");
+      else f.add.push(file);
+    }
+    pick.value = ""; drawChips();
+  };
+  const attach = el("button", { type: "button", className: "rv-attach", onclick: () => pick.click() }, icon("c-clip"), "Attach PDF or image");
   const go = el("button", { type: "button", className: "primary", textContent: sec ? "Save changes" : "Add subsection", onclick: async () => {
-    go.disabled = true;
-    try { await saveSection(sec?.id, title.value, body.value); if (sec) editingSection.id = null; else addDraft = { title: "", body: "" }; reviewSig = ""; await refresh(); }
-    catch (e) {} finally { go.disabled = false; }
+    go.disabled = true; go.textContent = "Saving…";
+    try { await saveSection(sec, f); delete forms[key]; if (sec) editingSection.id = null; reviewSig = ""; await refresh(); }
+    catch (e) {} finally { go.disabled = false; go.textContent = sec ? "Save changes" : "Add subsection"; }
   } });
-  return el("div", { className: "rv-form" }, title, body, el("div", { className: "rv-actions" },
-    sec && el("button", { type: "button", textContent: "Cancel", onclick: () => { editingSection.id = null; reviewSig = ""; renderReview(); } }), go));
+  return el("div", { className: "rv-form" }, title, body, el("div", { className: "rv-attach-row" }, attach, pick), chips, el("div", { className: "rv-actions" },
+    sec && el("button", { type: "button", textContent: "Cancel", onclick: () => { delete forms[key]; editingSection.id = null; reviewSig = ""; renderReview(); } }), go));
+}
+
+function attachmentList(sec) {
+  const list = sec.attachments || [];
+  if (!list.length) return null;
+  const imgs = list.filter(a => a.type === "image"), pdfs = list.filter(a => a.type === "pdf");
+  return el("div", { className: "rv-files" },
+    ...pdfs.map(a => el("a", { className: "file rv-file", href: signed[a.path] || "#", target: "_blank", rel: "noopener noreferrer", onclick: e => { e.stopPropagation(); if (!signed[a.path]) { e.preventDefault(); toast("Still loading the file. Try again in a moment."); } } },
+      el("span", { className: "ficon" }, icon("c-file")), el("span", { className: "fmeta" }, el("b", { textContent: a.name }), el("small", { textContent: "PDF · " + sizeText(a.size || 0) + " · Tap to open" })))),
+    imgs.length ? el("div", { className: "rv-imgs" }, ...imgs.map(a => el("img", { className: "rv-img", src: signed[a.path], alt: a.name, loading: "lazy", decoding: "async", title: a.name,
+      onclick: () => { viewer.firstChild.src = signed[a.path]; viewer.hidden = false; } }))) : null);
 }
 
 function sectionCard(sec) {
@@ -1305,7 +1368,7 @@ function sectionCard(sec) {
   const inner = el("div", { className: "rv-body" });
   if (editingSection.id === sec.id) inner.append(sectionForm(sec));
   else {
-    inner.append(el("div", { className: "rv-text", textContent: sec.body || "No content yet." }));
+    inner.append(el("div", { className: "rv-text", textContent: sec.body || (sec.attachments?.length ? "" : "No content yet.") }), attachmentList(sec));
     if (isAdmin()) inner.append(el("div", { className: "rv-actions" },
       el("button", { type: "button", textContent: "Edit", onclick: () => { editingSection.id = sec.id; reviewSig = ""; renderReview(); } }),
       el("button", { type: "button", className: "danger", textContent: "Delete", onclick: () => removeSection(sec).catch(() => {}) })));
@@ -1331,7 +1394,7 @@ function renderReview() {
     return;
   }
   // Rebuild only when something visible changed, so an open drop-down is never closed by a background refresh.
-  const sig = JSON.stringify([topic, isAdmin(), editingSection.id, sections.map(x => [x.id, x.title, x.body, x.updated_at]),
+  const sig = JSON.stringify([topic, isAdmin(), editingSection.id, sections.map(x => [x.id, x.title, x.body, x.updated_at, (x.attachments || []).map(a => !!signed[a.path])]),
     reviewViews.map(v => [v.section_id, v.uid, v.views]), members.map(x => x.name), [...openSections]]);
   if (sig === reviewSig) return;
   reviewSig = sig;

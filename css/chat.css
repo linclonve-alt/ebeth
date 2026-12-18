@@ -415,3 +415,17 @@ body.xmas #people,body.xmas .reactors{padding-top:12px;padding-right:8px}
 .rv-row .rank{width:20px;text-align:center;font-weight:700;color:var(--mute)}
 .rv-board .rv-row{padding:5px 14px}
 .rv-board[open]{padding-bottom:8px}
+.rv-files{display:flex;flex-direction:column;gap:8px;margin:2px 0 6px}
+.rv-file{max-width:100%!important;width:100%}
+.rv-imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.rv-img{width:100%;height:130px;object-fit:cover;border-radius:12px;background:var(--soft);cursor:zoom-in;border:1px solid var(--line)}
+.rv-attach-row{display:flex}
+.rv-attach{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:1px dashed var(--line-strong);border-radius:10px;color:var(--blue);font-weight:600;font-size:13px;background:transparent}
+.rv-attach:hover{background:var(--soft)}
+.rv-chips{display:flex;flex-direction:column;gap:6px}
+.rv-chips:empty{display:none}
+.rv-chip{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-size:13px}
+.rv-chip>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rv-chip small{color:var(--mute)}
+.rv-chip button{flex:none;width:24px;height:24px;border-radius:50%;color:var(--mute)}
+.rv-chip button:hover{background:var(--line);color:var(--ink)}
