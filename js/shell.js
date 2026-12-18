@@ -91,7 +91,7 @@
 
   window.getChatClient = chatClient; // the bell counter posts its status lines through this
   // Bell counter lines, recognised by their wording in case the database has no "system" column.
-  var BELL_LINE = window.BELL_LINE = /^(?:🟢 .+ timed in|☕ .+ is on break|▶️ .+ is back from break|🔴 .+ timed out|🎯 .+ reached \d+ tasks|🎉 .+ reached the 600 task bonus)$/u;
+  var BELL_LINE = window.BELL_LINE = /^(?:🟢 .+ timed in|☕ .+ is on break|▶️ .+ is back from break|🔴 .+ timed out|🎯 .+ reached \d+ tasks|🎉 .+ reached the 600 task bonus|📘 .+ reviewed the SOP \d+ times? today|💬 .+ commented on “.+”)$/u;
 
   function showUnread(byTopic) {
     var total = Object.keys(byTopic).reduce(function (n, t) { return n + byTopic[t]; }, 0);

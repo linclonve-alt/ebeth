@@ -493,8 +493,12 @@ function render() {
   const rows = shown.flatMap(m => {
     if (m.system) {
       prev = undefined;
+      // Rebuilt when the line changes: "reviewed the SOP 5 times today" is updated in place as the count grows.
+      const ssig = m.body + "|" + (m.ref || "") + "|" + m.created_at, cid = /^comment:(.+)$/.exec(m.ref || "")?.[1];
       let sn = nodes.get(m.id);
-      if (!sn) nodes.set(m.id, sn = { sig: "sys", row: el("div", { id: m.id, className: "sysmsg" + (/^🎉/u.test(m.body) ? " bonus" : /^🎯/u.test(m.body) ? " goal" : "") }, el("small", { textContent: m.body + " · " + new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) })) });
+      if (!sn || sn.sig !== ssig) nodes.set(m.id, sn = { sig: ssig, row: el("div", { id: m.id, className: "sysmsg" + (/^🎉/u.test(m.body) ? " bonus" : /^🎯/u.test(m.body) ? " goal" : /^📘/u.test(m.body) ? " sop" : "") },
+        el("small", { textContent: m.body + " · " + new Date(m.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }),
+        cid && el("button", { type: "button", className: "sys-go", textContent: "View it now", onclick: () => openComment(cid).catch(() => toast("Couldn't open that comment. Try again.")) })) });
       return [sn.row];
     }
     const mine = m.uid === me, at = new Date(m.created_at), who = members.find(x => x.uid === m.uid)?.name || m.name;
@@ -1487,7 +1491,7 @@ function commentNode(c) {
   const groups = FACES.map(([e, label]) => [e, label, rs.filter(r => r.emoji === e)]).filter(g => g[2].length);
   const when = new Date(c.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const who = nameOf(c.uid);
-  return el("div", { className: "rc" }, avatar(who, c.uid),
+  const node = el("div", { className: "rc" }, avatar(who, c.uid),
     el("div", { className: "rc-main" },
       el("div", { className: "rc-head" }, el("b", { textContent: who }), admins.includes(c.uid) && el("span", { className: "rc-admin", textContent: "admin" }), el("small", { textContent: when })),
       el("div", { className: "rc-text" }, ...richText(c.body)),
@@ -1496,6 +1500,24 @@ function commentNode(c) {
           title: label + ": " + list.map(r => nameOf(r.uid)).join(", "), onclick: () => reactToComment(c, e).catch(() => {}) })),
         el("button", { type: "button", className: "rc-add", title: "React", ariaLabel: "React to this comment", onclick: ev => pickReaction(c, ev.currentTarget) }, icon("c-smile")),
         (c.uid === me || isAdmin()) && el("button", { type: "button", className: "rc-del", title: "Delete comment", ariaLabel: "Delete comment", onclick: () => deleteComment(c).catch(() => {}) }, icon("c-trash")))));
+  node.dataset.comment = c.id;
+  return node;
+}
+// "Makru commented on …  View it now" in General lands here: open SOP files, open that subsection, scroll to the comment.
+async function openComment(id) {
+  let c = reviewComments.find(x => x.id === id);
+  if (!c) c = (await db.from("review_comments").select("*").eq("id", id).maybeSingle()).data;
+  if (!c) return toast("That comment was deleted.");
+  closeFind();
+  openSections.add(c.section_id);   // opened from a link: shown, but not counted as a review
+  if (topic !== SOP_TOPIC) { topic = SOP_TOPIC; document.body.classList.add("chat"); }
+  reviewSig = ""; loadingTopic = null;
+  await refresh();
+  const node = reviewBox.querySelector('[data-comment="' + id + '"]');
+  if (!node) return toast("That comment was deleted.");
+  node.scrollIntoView({ block: "center", behavior: "auto" });
+  node.classList.add("flash");
+  setTimeout(() => node.classList.remove("flash"), 2200);
 }
 function commentsBlock(sec) {
   const list = reviewComments.filter(c => c.section_id === sec.id);
