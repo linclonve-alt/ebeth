@@ -380,17 +380,19 @@ body.xmas #people,body.xmas .reactors{padding-top:12px;padding-right:8px}
 /* Error reviews + SOP files */
 #review{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 16px calc(24px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
 #review[hidden]{display:none!important}
+#review>*{flex:none} /* without this the cards shrink instead of scrolling */
+#review{-webkit-overflow-scrolling:touch}
 .rv-intro{padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
 .rv-intro>b{font-size:17px}
 .rv-intro p{margin:4px 0 10px;color:var(--ink-2);font-size:14px}
 .rv-bonus{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--gold) 20%,transparent);font-size:13.5px;line-height:1.4}
 .rv-bonus>span:first-child{font-size:20px;line-height:1}
 .rv-mine{display:block;margin-top:8px;color:var(--mute);font-weight:600}
-.rv-sec,.rv-add,.rv-board{border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
-.rv-sec>summary,.rv-add>summary,.rv-board>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:12px 14px;font-weight:650}
-.rv-sec>summary::-webkit-details-marker,.rv-add>summary::-webkit-details-marker,.rv-board>summary::-webkit-details-marker{display:none}
-.rv-sec>summary:hover,.rv-add>summary:hover,.rv-board>summary:hover{background:var(--soft)}
-.rv-add>summary,.rv-board>summary{color:var(--blue)}
+.rv-sec,.rv-board{border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+.rv-sec>summary,.rv-board>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:12px 14px;font-weight:650}
+.rv-sec>summary::-webkit-details-marker,.rv-board>summary::-webkit-details-marker{display:none}
+.rv-sec>summary:hover,.rv-board>summary:hover{background:var(--soft)}
+.rv-board>summary{color:var(--blue)}
 .rv-title{flex:1;min-width:0;overflow-wrap:anywhere}
 .rv-meta{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .rv-meta span{padding:1px 9px;border-radius:999px;font-size:11.5px;font-weight:650;background:var(--soft);color:var(--ink-2)}
@@ -401,9 +403,9 @@ body.xmas #people,body.xmas .reactors{padding-top:12px;padding-right:8px}
 .rv-body{padding:2px 14px 14px;border-top:1px solid var(--line)}
 .rv-text{padding:10px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:14.5px}
 .rv-actions{display:flex;justify-content:flex-end;gap:8px;margin:6px 0}
-.rv-actions button{padding:6px 14px;border-radius:10px;border:1px solid var(--line-strong);background:var(--panel);color:var(--ink);font-weight:600;font-size:13px}
-.rv-actions button.primary{background:var(--blue);color:var(--accent-ink);border-color:transparent}
-.rv-actions button.danger{color:var(--red)}
+#review .rv-actions button{padding:6px 14px;border-radius:10px;border:1px solid var(--line-strong);background:var(--panel);color:var(--ink);font-weight:600;font-size:13px}
+#review .rv-actions button.primary{background:var(--blue);color:var(--accent-ink);border-color:transparent}
+#review .rv-actions button.danger{color:var(--red)}
 .rv-form{display:flex;flex-direction:column;gap:8px;padding:4px 14px 14px}
 .rv-body .rv-form{padding:10px 0 0}
 .rv-form input,.rv-form textarea{width:100%;padding:9px 12px;border:1px solid var(--line-strong);border-radius:10px;background:var(--soft);color:var(--ink);font:inherit;resize:vertical}
@@ -429,3 +431,35 @@ body.xmas #people,body.xmas .reactors{padding-top:12px;padding-right:8px}
 .rv-chip small{color:var(--mute)}
 .rv-chip button{flex:none;width:24px;height:24px;border-radius:50%;color:var(--mute)}
 .rv-chip button:hover{background:var(--line);color:var(--ink)}
+.rv-sec>summary{min-height:48px}
+#review .rv-addbtn{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:12px;border-radius:14px;background:var(--blue);color:var(--accent-ink);font-weight:650;font-size:15px}
+#review .rv-addbtn:hover{background:var(--accent-hover)}
+#review .rv-addbtn .ic{width:18px;height:18px}
+/* Add / edit sheet: centered window on desktop, full screen on phones. The footer never scrolls away. */
+body.layout-app #secDlg{padding:0;width:min(640px,calc(100vw - 32px));height:min(720px,calc(100dvh - 32px));max-height:none;overflow:hidden}
+body.layout-app #secDlg[open]{display:flex;flex-direction:column}
+.sd-head{flex:none;display:flex;align-items:baseline;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.sd-head b{font-size:17px}
+.sd-head small{flex:1;color:var(--mute)}
+body.layout-app #secDlg .sd-x{flex:none;align-self:center;display:grid;place-items:center;width:36px;height:36px;padding:0;border-radius:50%}
+.sd-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 16px 16px;display:flex;flex-direction:column;gap:2px}
+.sd-body>*{flex:none}
+body.layout-app #secDlg label{margin:8px 0}
+body.layout-app #secDlg label input{width:100%;border:1px solid transparent;background:var(--soft);color:var(--ink);border-radius:12px;padding:11px 12px;font:inherit;font-size:16px}
+body.layout-app #secDlg label input:focus{outline:0;border-color:var(--blue)}
+body.layout-app #secDlg label textarea{min-height:160px}
+.sd-files{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:4px 0 8px}
+.sd-files small{color:var(--mute)}
+.sd-foot{flex:none;padding:10px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--panel)}
+.sd-err{margin-bottom:8px;padding:8px 12px;border-radius:10px;background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red);font-size:13.5px;font-weight:550}
+.sd-err[hidden]{display:none}
+.sd-btns{display:flex;justify-content:flex-end;gap:8px}
+body.layout-app #secDlg .sd-btns button{padding:11px 20px;font-weight:650;font-size:15px;border-radius:12px}
+body.layout-app #secDlg .sd-btns .primary{background:var(--blue);color:var(--accent-ink);flex:1}
+body.layout-app #secDlg .sd-btns button:disabled{opacity:.6}
+@media(max-width:640px){
+  body.layout-app #secDlg{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0;border:0;position:fixed;inset:0}
+  #review{padding:12px 12px calc(24px + env(safe-area-inset-bottom))}
+  .rv-sec>summary{flex-wrap:wrap}
+  .rv-meta{justify-content:flex-start;width:100%;order:3}
+}

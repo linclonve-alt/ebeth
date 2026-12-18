@@ -1247,8 +1247,7 @@ if (!needsName) start().catch(err => {
 // Each section holds admin-made drop-down subsections. Opening one counts as a review for that person;
 // the count is kept by the database (record_review), so nobody can edit their own number.
 const BONUS_DATE = "Dec 31";
-const openSections = new Set(), editingSection = { id: null };
-let addOpen = false;
+const openSections = new Set();
 let reviewSig = "";
 const reviewBox = el("div", { id: "review", hidden: true });
 $("list").before(reviewBox);
@@ -1280,7 +1279,7 @@ async function uploadAttachment(file) {
 const dropFiles = paths => paths.length && db.storage.from("chat").remove(paths).catch(() => {});
 async function saveSection(sec, f) {
   const title = f.title.trim();
-  if (!title) return toast("Give the subsection a title.");
+  if (!title) throw new Error("Give the subsection a title.");
   const added = [];
   try { for (const file of f.add) added.push(await uploadAttachment(file)); }
   catch (e) { await dropFiles(added.map(a => a.path)); throw e; }
@@ -1310,12 +1309,26 @@ async function countReview(sec) {
   } catch (e) {}
 }
 
-function sectionForm(sec) {
+// Adding and editing happen in a sheet of their own (full screen on phones), so Save is always in reach
+// and a background refresh can never rebuild the form while someone is typing.
+const secDlg = el("dialog", { id: "secDlg" });
+document.body.append(secDlg);
+function fitDlg() {
+  const vv = window.visualViewport;
+  if (!secDlg.open || !vv || innerWidth > 640) { secDlg.style.height = secDlg.style.top = ""; return; }
+  secDlg.style.height = vv.height + "px"; secDlg.style.top = vv.offsetTop + "px"; // follows the keyboard
+}
+window.visualViewport?.addEventListener("resize", fitDlg); window.visualViewport?.addEventListener("scroll", fitDlg);
+secDlg.addEventListener("close", () => { secDlg.style.height = secDlg.style.top = ""; });
+
+function openSectionDialog(sec) {
   const key = sec?.id || "new";
   const f = forms[key] ||= { title: sec?.title || "", body: sec?.body || "", keep: [...(sec?.attachments || [])], add: [] };
-  const title = el("input", { value: f.title, maxLength: 80, placeholder: "Subsection title, e.g. Clothing Deformation", ariaLabel: "Subsection title" });
-  const body = el("textarea", { value: f.body, rows: 6, maxLength: 8000, placeholder: "What reviewers should read: rules, examples, what to check…", ariaLabel: "Subsection content" });
-  title.oninput = () => f.title = title.value; body.oninput = () => f.body = body.value;
+  const err = el("div", { className: "sd-err", role: "alert", hidden: true });
+  const note = msg => { err.textContent = msg || ""; err.hidden = !msg; };
+  const title = el("input", { value: f.title, maxLength: 80, placeholder: "e.g. Clothing Deformation", ariaLabel: "Subsection title", enterKeyHint: "next" });
+  const body = el("textarea", { value: f.body, rows: 8, maxLength: 8000, placeholder: "What reviewers should read: rules, examples, what to check…", ariaLabel: "Subsection content" });
+  title.oninput = () => { f.title = title.value; note(""); }; body.oninput = () => f.body = body.value;
   const chips = el("div", { className: "rv-chips" });
   const drawChips = () => {
     const chip = (name, meta, kind, remove) => el("span", { className: "rv-chip" }, el("span", { textContent: (kind === "image" ? "🖼 " : "📄 ") + name }), el("small", { textContent: meta }),
@@ -1327,22 +1340,35 @@ function sectionForm(sec) {
   drawChips();
   const pick = el("input", { type: "file", accept: "application/pdf,.pdf,image/*", multiple: true, hidden: true });
   pick.onchange = () => {
+    note("");
     for (const file of pick.files) {
-      if (!kindOf(file)) toast("“" + file.name + "” isn't a PDF or an image.");
-      else if (file.size > ATT_MAX) toast("“" + file.name + "” is over 20 MB.");
-      else if (f.keep.length + f.add.length >= ATT_LIMIT) toast("Up to " + ATT_LIMIT + " files per subsection.");
+      if (!kindOf(file)) note("“" + file.name + "” isn't a PDF or an image.");
+      else if (file.size > ATT_MAX) note("“" + file.name + "” is over 20 MB.");
+      else if (f.keep.length + f.add.length >= ATT_LIMIT) note("Up to " + ATT_LIMIT + " files per subsection.");
       else f.add.push(file);
     }
     pick.value = ""; drawChips();
   };
-  const attach = el("button", { type: "button", className: "rv-attach", onclick: () => pick.click() }, icon("c-clip"), "Attach PDF or image");
-  const go = el("button", { type: "button", className: "primary", textContent: sec ? "Save changes" : "Add subsection", onclick: async () => {
-    go.disabled = true; go.textContent = "Saving…";
-    try { await saveSection(sec, f); delete forms[key]; if (sec) editingSection.id = null; reviewSig = ""; await refresh(); }
-    catch (e) {} finally { go.disabled = false; go.textContent = sec ? "Save changes" : "Add subsection"; }
-  } });
-  return el("div", { className: "rv-form" }, title, body, el("div", { className: "rv-attach-row" }, attach, pick), chips, el("div", { className: "rv-actions" },
-    sec && el("button", { type: "button", textContent: "Cancel", onclick: () => { delete forms[key]; editingSection.id = null; reviewSig = ""; renderReview(); } }), go));
+  const close = el("button", { type: "button", className: "sd-x", ariaLabel: "Close", onclick: () => secDlg.close() }, icon("c-x"));
+  const cancel = el("button", { type: "button", textContent: "Cancel", onclick: () => { delete forms[key]; secDlg.close(); } });
+  const label = text => el("label", {}, el("span", { textContent: text }));
+  const go = el("button", { type: "button", className: "primary", textContent: sec ? "Save changes" : "Add subsection" });
+  go.onclick = async () => {
+    go.disabled = cancel.disabled = true; go.textContent = "Saving…"; note("");
+    try {
+      await saveSection(sec, f);
+      delete forms[key]; secDlg.close(); reviewSig = ""; await refresh();
+    } catch (e) { note(e?.message || "Couldn't save. Check your connection and try again."); }
+    finally { go.disabled = cancel.disabled = false; go.textContent = sec ? "Save changes" : "Add subsection"; }
+  };
+  const field = (text, input) => { const l = label(text); l.append(input); return l; };
+  secDlg.replaceChildren(
+    el("div", { className: "sd-head" }, el("b", { textContent: sec ? "Edit subsection" : "New subsection" }), el("small", { textContent: REVIEW[topic].title }), close),
+    el("div", { className: "sd-body" }, field("Title", title), field("Content", body),
+      el("div", { className: "sd-files" }, el("button", { type: "button", className: "rv-attach", onclick: () => pick.click() }, icon("c-clip"), "Attach PDF or image"), el("small", { textContent: "PDFs and photos, up to 20 MB each" }), pick), chips),
+    el("div", { className: "sd-foot" }, err, el("div", { className: "sd-btns" }, cancel, go)));
+  secDlg.showModal(); fitDlg();
+  if (!sec) title.focus({ preventScroll: true });
 }
 
 function attachmentList(sec) {
@@ -1366,13 +1392,10 @@ function sectionCard(sec) {
       el("span", { className: "rv-count", textContent: rows.length + (rows.length === 1 ? " reviewer" : " reviewers") })),
     icon("c-chev", "ic chev")));
   const inner = el("div", { className: "rv-body" });
-  if (editingSection.id === sec.id) inner.append(sectionForm(sec));
-  else {
-    inner.append(el("div", { className: "rv-text", textContent: sec.body || (sec.attachments?.length ? "" : "No content yet.") }), attachmentList(sec));
-    if (isAdmin()) inner.append(el("div", { className: "rv-actions" },
-      el("button", { type: "button", textContent: "Edit", onclick: () => { editingSection.id = sec.id; reviewSig = ""; renderReview(); } }),
-      el("button", { type: "button", className: "danger", textContent: "Delete", onclick: () => removeSection(sec).catch(() => {}) })));
-  }
+  inner.append(el("div", { className: "rv-text", textContent: sec.body || (sec.attachments?.length ? "" : "No content yet.") }), attachmentList(sec));
+  if (isAdmin()) inner.append(el("div", { className: "rv-actions" },
+    el("button", { type: "button", textContent: "Edit", onclick: () => openSectionDialog(sec) }),
+    el("button", { type: "button", className: "danger", textContent: "Delete", onclick: () => removeSection(sec).catch(() => {}) })));
   inner.append(el("div", { className: "rv-who" }, el("b", { textContent: "Who reviewed this" }),
     ...(rows.length ? rows.map(r => el("div", { className: "rv-row" }, avatar(nameOf(r.uid), r.uid),
       el("span", { textContent: nameOf(r.uid) + " reviewed this section " + times(r.views) })))
@@ -1394,7 +1417,7 @@ function renderReview() {
     return;
   }
   // Rebuild only when something visible changed, so an open drop-down is never closed by a background refresh.
-  const sig = JSON.stringify([topic, isAdmin(), editingSection.id, sections.map(x => [x.id, x.title, x.body, x.updated_at, (x.attachments || []).map(a => !!signed[a.path])]),
+  const sig = JSON.stringify([topic, isAdmin(), sections.map(x => [x.id, x.title, x.body, x.updated_at, (x.attachments || []).map(a => !!signed[a.path])]),
     reviewViews.map(v => [v.section_id, v.uid, v.views]), members.map(x => x.name), [...openSections]]);
   if (sig === reviewSig) return;
   reviewSig = sig;
@@ -1408,7 +1431,7 @@ function renderReview() {
       el("div", { className: "rv-bonus" }, el("span", { textContent: "🎁" }),
         el("span", {}, el("b", { textContent: "Mystery bonus on " + BONUS_DATE }), " for people who review. Every time you open a subsection it counts as a review.")),
       sections.length ? el("small", { className: "rv-mine", textContent: "Your reviews in this section: " + myTotal }) : null),
-    isAdmin() && Object.assign(el("details", { className: "rv-add", open: addOpen }, el("summary", { textContent: "+ Add a subsection (admins only)" }), sectionForm(null)), { ontoggle: e => { addOpen = e.target.open; } }),
+    isAdmin() && el("button", { type: "button", className: "rv-addbtn", onclick: () => openSectionDialog(null) }, icon("i-plus"), "Add subsection"),
     ...(sections.length ? sections.map(sectionCard) : [el("small", { className: "time", textContent: isAdmin() ? "No subsections yet. Add the first one above." : "No subsections yet. An admin will add them here." })]),
     board.length && el("details", { className: "rv-board" }, el("summary", { textContent: "Review totals · " + board.length + (board.length === 1 ? " person" : " people") }),
       ...board.map(([uid, n], i) => el("div", { className: "rv-row" }, el("span", { className: "rank", textContent: i + 1 }), avatar(nameOf(uid), uid),
