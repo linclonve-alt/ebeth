@@ -9,13 +9,12 @@ try { localStorage.setItem("chatRoom", room); } catch (e) {}
 url.searchParams.set("room", room); history.replaceState(null, "", url);
 let topicNames = {};
 let me, myName, topic = url.searchParams.get("topic") || room, members = [], msgs = [], cursors = [], seq = 0, timer, channel;
-// Built-in sections (not chat topics): "Error reviews" and "SOP files" hold admin-made drop-down subsections.
-const ERRORS = "errors", SOP_TOPIC = "sop";
-const REVIEW = { [ERRORS]: { kind: "error_review", title: "Error reviews", icon: "🚨", blurb: "Common mistakes to learn from. Open a subsection to review it." },
-                 [SOP_TOPIC]: { kind: "sop", title: "SOP files", icon: "📘", blurb: "Standard operating procedures. Open a subsection to review it." } };
+// Built-in section (not a chat topic): "SOP files" holds admin-made drop-down subsections.
+const SOP_TOPIC = "sop";
+const REVIEW = { [SOP_TOPIC]: { kind: "sop", title: "SOP files", icon: "📘", blurb: "Standard operating procedures. Open a subsection to review it, then leave a comment." } };
 const isReview = t => t in REVIEW;
 let hasReview = false, hasArchive = false, showArchived = false, hasAvatar = false, people = [];
-let sections = [], reviewViews = [];
+let sections = [], reviewViews = [], reviewComments = [], commentReacts = [];
 // Who is online. Presence events flap whenever a phone sleeps or the socket is rebuilt, so a person only
 // drops off the list after they have been gone for a while, and avatars are re-used instead of redrawn.
 const PRESENCE_GRACE = 12000;
@@ -150,7 +149,7 @@ function connect() {
   for (const event of ["INSERT", "UPDATE"]) {
     ch.on("postgres_changes", { ...f, table: "messages", event }, e => { if (event === "INSERT") showIncoming(e.new); later(); });
     ch.on("postgres_changes", { ...f, table: "topics", event }, later);
-    if (hasReview) for (const table of ["review_sections", "review_views"]) ch.on("postgres_changes", { ...f, table, event }, () => { if (isReview(topic)) later(); });
+    if (hasReview) for (const table of ["review_sections", "review_views", "review_comments", "review_comment_reactions"]) ch.on("postgres_changes", { ...f, table, event }, () => { if (isReview(topic)) later(); });
     // "Seen" and "Delivered" updates are frequent and tiny: apply them in place, no reload.
     for (const table of ["members", "cursors"]) ch.on("postgres_changes", { ...f, table, event }, e => applyRow(table, e.new));
   }
@@ -228,7 +227,7 @@ async function load() {
   if (depth && depth.topic !== t) depth = null;
   const from = (table, columns = "*") => db.from(table).select(columns).eq("room", room);
   const review = isReview(t) && hasReview;
-  const [tp, mb, cs, ms, pins, last, adm, mentionRows, secRows, viewRows, rx, look] = await Promise.all([
+  const [tp, mb, cs, ms, pins, last, adm, mentionRows, secRows, viewRows, cmRows, crRows, rx, look] = await Promise.all([
     ok(from("topics").order("created_at")), ok(from("members")), ok(from("cursors")),
     isReview(t) ? Promise.resolve([]) : cachedRows(c => from("messages", c).eq("topic", t).order("created_at", { ascending: false }).limit(depth?.n || 200)),
     isReview(t) ? Promise.resolve([]) : cachedRows(c => from("messages", c).eq("topic", t).eq("pinned", true).order("created_at")),
@@ -238,9 +237,11 @@ async function load() {
       .then(data => ({ data }), () => ({ data: [] })),
     review ? from("review_sections").eq("kind", REVIEW[t].kind).order("position").order("created_at") : Promise.resolve({ data: [] }),
     review ? from("review_views") : Promise.resolve({ data: [] }),
+    review ? from("review_comments").order("created_at") : Promise.resolve({ data: [] }),
+    review ? from("review_comment_reactions") : Promise.resolve({ data: [] }),
     from("reactions", "message_id,uid,emoji"),
     hasXmas ? db.from("room_settings").select("christmas").eq("room", room) : null]);
-  if (review) { sections = secRows.data || []; reviewViews = viewRows.data || []; }
+  if (review) { sections = secRows.data || []; reviewViews = viewRows.data || []; reviewComments = cmRows.data || []; commentReacts = crRows.data || []; }
   if (review) await linkSectionFiles().catch(() => {});
   // (room_admins and the mention lookup are not wrapped in ok(): the chat still works before the admin SQL is run
   admins = (adm.data || []).map(a => a.uid);
@@ -1400,6 +1401,7 @@ function sectionCard(sec) {
     ...(rows.length ? rows.map(r => el("div", { className: "rv-row" }, avatar(nameOf(r.uid), r.uid),
       el("span", { textContent: nameOf(r.uid) + " reviewed this section " + times(r.views) })))
       : [el("small", { textContent: "Nobody yet. Be the first." })])));
+  inner.append(commentsBlock(sec));
   d.append(inner);
   d.addEventListener("toggle", () => {
     if (d.open && !openSections.has(sec.id)) { openSections.add(sec.id); countReview(sec); }
@@ -1418,7 +1420,7 @@ function renderReview() {
   }
   // Rebuild only when something visible changed, so an open drop-down is never closed by a background refresh.
   const sig = JSON.stringify([topic, isAdmin(), sections.map(x => [x.id, x.title, x.body, x.updated_at, (x.attachments || []).map(a => !!signed[a.path])]),
-    reviewViews.map(v => [v.section_id, v.uid, v.views]), members.map(x => x.name), [...openSections]]);
+    reviewViews.map(v => [v.section_id, v.uid, v.views]), reviewComments.map(c => [c.id, c.body]), commentReacts.map(r => [r.comment_id, r.uid, r.emoji]), members.map(x => x.name), [...openSections]]);
   if (sig === reviewSig) return;
   reviewSig = sig;
   const myTotal = reviewViews.filter(v => v.uid === me && sections.some(x => x.id === v.section_id)).reduce((n, v) => n + v.views, 0);
@@ -1436,7 +1438,75 @@ function renderReview() {
     board.length && el("details", { className: "rv-board" }, el("summary", { textContent: "Review totals · " + board.length + (board.length === 1 ? " person" : " people") }),
       ...board.map(([uid, n], i) => el("div", { className: "rv-row" }, el("span", { className: "rank", textContent: i + 1 }), avatar(nameOf(uid), uid),
         el("span", { textContent: nameOf(uid) + " · " + times(n) }))))];
-  const scroll = reviewBox.scrollTop;
+  const scroll = reviewBox.scrollTop, a = document.activeElement, keep = a && reviewBox.contains(a) && a.dataset.cid ? [a.dataset.cid, a.selectionStart, a.selectionEnd] : null;
   reviewBox.replaceChildren(...kids.filter(Boolean));
   reviewBox.scrollTop = scroll;
+  if (keep) { const n = reviewBox.querySelector('[data-cid="' + keep[0] + '"]'); if (n) { n.focus({ preventScroll: true }); n.setSelectionRange(keep[1], keep[2]); } } // typing isn't interrupted by a live update
+}
+
+
+/* ---------- Comments + reactions on each SOP subsection ---------- */
+const commentDrafts = {};
+const reactionsOn = id => commentReacts.filter(r => r.comment_id === id);
+$("review").addEventListener("scroll", () => { panel.hidden = true; }, { passive: true });
+
+async function postComment(sec, input, btn) {
+  const body = input.value.trim();
+  if (!body) return;
+  btn.disabled = true;
+  try {
+    await ok(db.rpc("add_review_comment", { p_section: sec.id, p_body: body }));
+    commentDrafts[sec.id] = ""; input.value = "";
+    reviewSig = ""; ping(); await refresh();
+  } catch (e) {} finally { btn.disabled = false; }
+}
+async function deleteComment(c) {
+  if (!(await ask("Delete this comment?", "It will be removed for everyone.", "Delete"))) return;
+  await ok(db.rpc("delete_review_comment", { p_id: c.id }));
+  reviewComments = reviewComments.filter(x => x.id !== c.id); reviewSig = ""; renderReview(); ping();
+}
+async function reactToComment(c, emoji) {
+  const old = commentReacts.find(r => r.comment_id === c.id && r.uid === me);
+  commentReacts = commentReacts.filter(r => r !== old);
+  const remove = old?.emoji === emoji;
+  if (!remove) commentReacts.push({ comment_id: c.id, uid: me, room, emoji });
+  reviewSig = ""; renderReview();
+  try { await ok(db.rpc("set_comment_reaction", { p_comment: c.id, p_emoji: remove ? null : emoji })); }
+  catch (e) { await refresh(); } finally { ping(); }
+}
+function pickReaction(c, anchor) {
+  panel.replaceChildren(el("div", {}, ...FACES.map(([e, label]) => el("button", { type: "button", textContent: e, title: label, ariaLabel: label,
+    onclick: () => { panel.hidden = true; reactToComment(c, e).catch(() => {}); } }))));
+  panel.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  panel.style.top = Math.max(8, Math.min(r.top - panel.offsetHeight - 6, innerHeight - panel.offsetHeight - 8)) + "px";
+  panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + "px";
+}
+function commentNode(c) {
+  const rs = reactionsOn(c.id), mineR = rs.find(r => r.uid === me)?.emoji;
+  const groups = FACES.map(([e, label]) => [e, label, rs.filter(r => r.emoji === e)]).filter(g => g[2].length);
+  const when = new Date(c.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const who = nameOf(c.uid);
+  return el("div", { className: "rc" }, avatar(who, c.uid),
+    el("div", { className: "rc-main" },
+      el("div", { className: "rc-head" }, el("b", { textContent: who }), admins.includes(c.uid) && el("span", { className: "rc-admin", textContent: "admin" }), el("small", { textContent: when })),
+      el("div", { className: "rc-text" }, ...richText(c.body)),
+      el("div", { className: "rc-bar" },
+        ...groups.map(([e, label, list]) => el("button", { type: "button", className: "rc-chip" + (mineR === e ? " mine" : ""), textContent: e + " " + list.length,
+          title: label + ": " + list.map(r => nameOf(r.uid)).join(", "), onclick: () => reactToComment(c, e).catch(() => {}) })),
+        el("button", { type: "button", className: "rc-add", title: "React", ariaLabel: "React to this comment", onclick: ev => pickReaction(c, ev.currentTarget) }, icon("c-smile")),
+        (c.uid === me || isAdmin()) && el("button", { type: "button", className: "rc-del", title: "Delete comment", ariaLabel: "Delete comment", onclick: () => deleteComment(c).catch(() => {}) }, icon("c-trash")))));
+}
+function commentsBlock(sec) {
+  const list = reviewComments.filter(c => c.section_id === sec.id);
+  const input = el("textarea", { rows: 1, maxLength: 1000, placeholder: "Write a comment…", ariaLabel: "Write a comment", enterKeyHint: "send", value: commentDrafts[sec.id] || "" });
+  input.dataset.cid = sec.id;
+  const send = el("button", { type: "button", className: "rc-send", ariaLabel: "Post comment", title: "Post comment", onclick: () => postComment(sec, input, send) }, icon("i-send"));
+  const grow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px"; };
+  input.oninput = () => { commentDrafts[sec.id] = input.value; grow(); };
+  input.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); postComment(sec, input, send); } };
+  requestAnimationFrame(grow);
+  return el("div", { className: "rv-comments" }, el("b", { textContent: "Comments" + (list.length ? " · " + list.length : "") }),
+    ...(list.length ? list.map(commentNode) : [el("small", { textContent: "No comments yet. Share a tip or ask a question." })]),
+    el("div", { className: "rc-compose" }, input, send));
 }

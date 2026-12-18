@@ -1,4 +1,5 @@
--- Group chat: "Error reviews" and "SOP files" sections (admin-made subsections + per-person review counts).
+-- Group chat: "SOP files" section (admin-made subsections, attachments, per-person review counts, comments + reactions).
+-- (Error reviews was removed from the app; the kind column still allows it so old rows are not lost.)
 -- Run once in the Supabase SQL editor. Safe to run again.
 
 -- 1. Retire Solved Cases -------------------------------------------------------------------------
@@ -134,5 +135,87 @@ end $$;
 revoke all on function public.record_review(uuid) from public, anon;
 grant execute on function public.record_review(uuid) to authenticated;
 
--- 6. Tell the API about the new tables right away ---------------------------------------------------
+-- 6. Comments and reactions on every subsection --------------------------------------------------------
+create table if not exists public.review_comments (
+  id         uuid primary key default gen_random_uuid(),
+  section_id uuid not null references public.review_sections(id) on delete cascade,
+  room       uuid not null,
+  uid        uuid not null,
+  body       text not null check (char_length(btrim(body)) between 1 and 1000),
+  created_at timestamptz not null default now()
+);
+create index if not exists review_comments_section_idx on public.review_comments (section_id, created_at);
+create table if not exists public.review_comment_reactions (
+  comment_id uuid not null references public.review_comments(id) on delete cascade,
+  uid        uuid not null,
+  room       uuid not null,
+  emoji      text not null,
+  primary key (comment_id, uid)
+);
+alter table public.review_comments enable row level security;
+alter table public.review_comment_reactions enable row level security;
+drop policy if exists review_comments_read on public.review_comments;
+create policy review_comments_read on public.review_comments for select to authenticated using (public.is_room_member(room));
+drop policy if exists review_comment_reactions_read on public.review_comment_reactions;
+create policy review_comment_reactions_read on public.review_comment_reactions for select to authenticated using (public.is_room_member(room));
+-- Writes only go through the functions below.
+grant select on public.review_comments, public.review_comment_reactions to authenticated;
+grant select, insert, update, delete on public.review_comments, public.review_comment_reactions to service_role;
+
+create or replace function public.add_review_comment(p_section uuid, p_body text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare r uuid; n uuid;
+begin
+  select room into r from public.review_sections where id = p_section;
+  if r is null or not public.is_room_member(r) then raise exception 'Not allowed'; end if;
+  if btrim(coalesce(p_body, '')) = '' then raise exception 'Write a comment first'; end if;
+  -- light spam guard: at most 20 comments a minute per person
+  if (select count(*) from public.review_comments where uid = auth.uid() and created_at > now() - interval '1 minute') >= 20 then
+    raise exception 'Slow down a little';
+  end if;
+  insert into public.review_comments (section_id, room, uid, body) values (p_section, r, auth.uid(), btrim(p_body)) returning id into n;
+  return n;
+end $$;
+revoke all on function public.add_review_comment(uuid, text) from public, anon;
+grant execute on function public.add_review_comment(uuid, text) to authenticated;
+
+-- You can delete your own comment; admins can delete any.
+create or replace function public.delete_review_comment(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare r uuid; u uuid;
+begin
+  select room, uid into r, u from public.review_comments where id = p_id;
+  if r is null then return; end if;
+  if u <> auth.uid() and not public.is_room_admin(r) then raise exception 'You can only delete your own comments'; end if;
+  delete from public.review_comments where id = p_id;
+end $$;
+revoke all on function public.delete_review_comment(uuid) from public, anon;
+grant execute on function public.delete_review_comment(uuid) to authenticated;
+
+-- One reaction per person per comment. Same emoji again (or null) removes it.
+create or replace function public.set_comment_reaction(p_comment uuid, p_emoji text) returns void
+language plpgsql security definer set search_path = public as $$
+declare r uuid; old text;
+begin
+  select room into r from public.review_comments where id = p_comment;
+  if r is null or not public.is_room_member(r) then raise exception 'Not allowed'; end if;
+  select emoji into old from public.review_comment_reactions where comment_id = p_comment and uid = auth.uid();
+  if p_emoji is null or p_emoji = old then
+    delete from public.review_comment_reactions where comment_id = p_comment and uid = auth.uid();
+  else
+    if p_emoji not in ('👍', '😂', '😢', '😡', '❤️') then raise exception 'Unknown reaction'; end if;
+    insert into public.review_comment_reactions (comment_id, uid, room, emoji) values (p_comment, auth.uid(), r, p_emoji)
+    on conflict (comment_id, uid) do update set emoji = excluded.emoji;
+  end if;
+end $$;
+revoke all on function public.set_comment_reaction(uuid, text) from public, anon;
+grant execute on function public.set_comment_reaction(uuid, text) to authenticated;
+
+-- Live updates for the new tables (ignored if already added).
+do $$ begin
+  begin alter publication supabase_realtime add table public.review_comments; exception when others then null; end;
+  begin alter publication supabase_realtime add table public.review_comment_reactions; exception when others then null; end;
+end $$;
+
+-- 7. Tell the API about the new tables right away ---------------------------------------------------
 notify pgrst, 'reload schema';
