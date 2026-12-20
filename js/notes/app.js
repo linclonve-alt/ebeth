@@ -464,9 +464,9 @@ function render() {
     var eb = mk("button", "sm edit"); eb.type = "button"; eb.title = "Edit"; eb.setAttribute("aria-label", "Edit note"); eb.innerHTML = PENCIL;
     eb.onclick = function (e) { e.stopPropagation(); openEdit(n); };
     var cc = copiesOf(n);
-    if (cc) { var cp = mk("span", "cp hot", "Copied " + cc + (cc === 1 ? " time" : " times")); acts.appendChild(cp); }
+    acts.appendChild(mk("span", "cp" + (cc ? " hot" : ""), cc ? "Copied " + cc + (cc === 1 ? " time" : " times") : "Not copied yet"));
     if (sortMode === "most") {
-      if (!(cc === lastCc)) { rankN = rankPos; lastCc = cc; }
+      rankN = rankPos;
       tag.insertBefore(mk("span", "rk", "#" + rankN), tag.firstChild);
     }
     rankPos++;
