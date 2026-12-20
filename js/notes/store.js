@@ -15,6 +15,7 @@ window.makeLocalStore = function (onChange, onStatus) {
     addNote: async function (n) { const a = load("np_notes"); a.push(n); save("np_notes", a); sync(); },
     updateNote: async function (n) { save("np_notes", load("np_notes").map(function (x) { return x.id === n.id ? n : x; })); sync(); },
     delNote: async function (id) { save("np_notes", load("np_notes").filter(function (x) { return x.id !== id; })); sync(); },
+    bumpCopy: async function (id) { save("np_notes", load("np_notes").map(function (x) { if (x.id === id) x.copies = (x.copies || 0) + 1; return x; })); sync(); },
     addTpl: async function (t) { const a = load("np_tpls"); a.push(t); save("np_tpls", a); sync(); },
     close: function () {}
   };
@@ -59,6 +60,14 @@ window.makeFirestoreStore = async function (room, onChange, onStatus) {
       });
     },
     delNote: function (id) { return F.deleteDoc(F.doc(db, "rooms", room, "notes", id)); },
+    // Atomic +1 so two people copying at once both count. If the rules block a
+    // partial update, fall back to rewriting the whole note with copies + 1.
+    bumpCopy: function (id, note) {
+      const ref = F.doc(db, "rooms", room, "notes", id);
+      return F.updateDoc(ref, { copies: F.increment(1) }).catch(function () {
+        return F.setDoc(ref, Object.assign({}, note, { copies: (note.copies || 0) + 1 }));
+      });
+    },
     addTpl: function (t) { return F.setDoc(F.doc(db, "rooms", room, "templates", t.id), t); },
     close: function () { try { un1(); un2(); } catch (e) {} }
   };

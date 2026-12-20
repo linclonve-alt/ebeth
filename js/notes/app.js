@@ -246,18 +246,25 @@ var catOrder = function (c) { var i = Object.keys(CATS).indexOf(c); return i < 0
 var subOrder = function (c, s) { var i = CATS[c] ? CATS[c].subs.indexOf(s) : -1; return i < 0 ? 99 : i; };
 var hue = function (n) { var h = 0; for (var i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) % 360; return "hsl(" + h + " 32% 52%)"; };
 var authorF = "ALL", terms = [], sortMode = ls("np_sort") || "group";
-if (["group", "new", "old"].indexOf(sortMode) < 0) sortMode = "group";
+if (["group", "new", "old", "most", "least"].indexOf(sortMode) < 0) sortMode = "group";
+var minCopies = parseInt(ls("np_mincopies"), 10) || 0;
+var copiesOf = function (n) { return n.copies > 0 ? Math.floor(n.copies) : 0; };
 function buildSort() { $("sortSel").value = sortMode; }
 $("sortSel").onchange = function () { sortMode = this.value; ls("np_sort", sortMode); render(); $("list").scrollTop = 0; };
+$("minF").value = String(minCopies);
+$("minF").onchange = function () { minCopies = parseInt(this.value, 10) || 0; ls("np_mincopies", String(minCopies)); pgN = 0; render(); $("list").scrollTop = 0; };
 $("byF").onchange = function () { authorF = this.value; render(); $("list").scrollTop = 0; };
 function shown() {
   return notes.filter(function (n) {
     if (terms.length) { var low = n.text.toLowerCase(); if (!terms.every(function (t) { return low.indexOf(t) >= 0; })) return false; }
     if (authorF !== "ALL" && (n.by || "?") !== authorF) return false;
+    if (minCopies && copiesOf(n) < minCopies) return false;
     return (filter === "ALL" || n.cat === filter) && (subF === "ALL" || n.sub === subF) && (refF === "ALL" || n.ref === refF);
   }).sort(function (a, b) {
     if (sortMode === "new") return b.ts - a.ts;
     if (sortMode === "old") return a.ts - b.ts;
+    if (sortMode === "most") return copiesOf(b) - copiesOf(a) || b.ts - a.ts;
+    if (sortMode === "least") return copiesOf(a) - copiesOf(b) || b.ts - a.ts;
     return catOrder(a.cat) - catOrder(b.cat) || subOrder(a.cat, a.sub) - subOrder(b.cat, b.sub) || b.ts - a.ts;
   });
 }
@@ -442,6 +449,7 @@ function render() {
   var host = $("list");
   if (!s.length) { host.textContent = ""; $("pgN").textContent = ""; host.appendChild(mk("p", "empty", terms.length ? "No notes contain “" + $("q").value.trim() + "”." : "No notes here yet.")); return; }
   $("pgN").textContent = ""; var st = host.scrollTop; host.textContent = "";
+  var rankN = 1;
   s.forEach(function (n) { host.appendChild((function (n) {
     var el = mk("article", "note " + (CATS[n.cat] ? CATS[n.cat].key : ""));
     var nb = mk("div", "nb");
@@ -460,7 +468,12 @@ function render() {
     del.onclick = (function (f) { return function (e) { e.stopPropagation(); f(e); }; })(del.onclick);
     var eb = mk("button", "sm edit"); eb.type = "button"; eb.title = "Edit"; eb.setAttribute("aria-label", "Edit note"); eb.innerHTML = PENCIL;
     eb.onclick = function (e) { e.stopPropagation(); openEdit(n); };
-    acts.append(eb, del); meta.append(who, acts); nb.appendChild(meta);
+    var cc = copiesOf(n), cp = mk("span", "cp" + (cc ? " hot" : ""));
+    cp.title = cc ? "Copied " + cc + " time" + (cc > 1 ? "s" : "") : "Not copied yet";
+    cp.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M5 15V6a2 2 0 0 1 2-2h9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>';
+    cp.appendChild(document.createTextNode(String(cc)));
+    if (sortMode === "most" || sortMode === "least") { var rk = mk("span", "rk", "#" + (rankN++)); cp.insertBefore(rk, cp.firstChild); }
+    acts.append(cp, eb, del); meta.append(who, acts); nb.appendChild(meta);
     el.appendChild(nb);
     el.tabIndex = 0; el.setAttribute("role", "button"); el.setAttribute("aria-label", "Copy note: " + n.text);
     var fx = mk("div", "fx"), ok = mk("div", "ok");
@@ -471,6 +484,7 @@ function render() {
       var good = await copyText(n.text);
       toast(good ? "Copied" : "Copy failed");
       if (!good) return;
+      bump(n);
       clearTimeout(el._ct); el.classList.remove("copied"); void el.offsetWidth; el.classList.add("copied");
       var rp = mk("i", "rip"); rp.style.left = x + "px"; rp.style.top = y + "px"; fx.appendChild(rp);
       setTimeout(function () { rp.remove(); }, 700);
@@ -492,7 +506,11 @@ function render() {
   })(n)); });
   host.scrollTop = st;
 }
-$("copyAll").onclick = async function () { var ok = await copyText(shown().map(function (n) { return n.text; }).join("\n")); toast(ok ? "Copied " + shown().length + " notes" : "Copy failed"); };
+function bump(n) {
+  /* +1 on the shared note; Firestore shows it locally at once, then syncs to everyone */
+  Promise.resolve().then(function () { return store.bumpCopy(n.id, n); }).catch(function () {});
+}
+$("copyAll").onclick = async function () { var list = shown(), ok = await copyText(list.map(function (n) { return n.text; }).join("\n")); toast(ok ? "Copied " + list.length + " notes" : "Copy failed"); if (ok) list.forEach(bump); };
 $("lb").onclick = function () { $("lb").classList.remove("on"); };
 
 /* ---------- SOP dialog + mobile tabs ---------- */
